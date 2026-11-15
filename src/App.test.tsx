@@ -1,0 +1,115 @@
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it } from 'vitest'
+import { PDFDocument, StandardFonts } from 'pdf-lib'
+import App from './App'
+
+const syntheticXml = `<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc><NFe><infNFe><ide><nNF>NF-SINT-101</nNF><dhEmi>2026-11-10T12:00:00-03:00</dhEmi></ide>
+<emit><xNome>Fornecedor Sintético</xNome></emit><det><prod><xPed>PED-SINT-20</xPed></prod></det>
+<total><ICMSTot><vNF>249.90</vNF></ICMSTot></total><cobr><dup><nDup>01</nDup><dVenc>2026-12-02</dVenc><vDup>249.90</vDup></dup></cobr>
+</infNFe></NFe></nfeProc>`
+
+function syntheticFile(name: string, type: string, contents: string): File {
+  const file = new File([contents], name, { type })
+  Object.defineProperty(file, 'text', { value: () => Promise.resolve(contents) })
+  return file
+}
+
+async function syntheticPdf(text?: string): Promise<File> {
+  const document = await PDFDocument.create()
+  const page = document.addPage([595, 842])
+  if (text) {
+    const font = await document.embedFont(StandardFonts.Helvetica)
+    page.drawText(text, { x: 48, y: 760, size: 16, font })
+  }
+  const saved = await document.save()
+  const pdfBuffer = new ArrayBuffer(saved.byteLength)
+  new Uint8Array(pdfBuffer).set(saved)
+  return new File([pdfBuffer], 'documento-sintetico.pdf', { type: 'application/pdf' })
+}
+
+describe('FIBRA dashboard preview', () => {
+  it('renders financial metrics and opens the obligations list from the sidebar', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    expect(screen.getByRole('heading', { name: /Bom dia, Glaucia/i })).toBeDefined()
+    expect(screen.getByRole('region', { name: 'Indicadores financeiros' })).toBeDefined()
+    await user.click(screen.getByRole('button', { name: 'Obrigações' }))
+    expect(screen.getByRole('heading', { name: 'Obrigações' })).toBeDefined()
+    expect(screen.getByText(/parcelas demonstrativas/)).toBeDefined()
+  })
+
+  it('reads a synthetic fiscal XML locally and lets the user confirm it into the session preview', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+    await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(fileInput).not.toBeNull()
+    const file = syntheticFile('fiscal-sintetico.xml', 'text/xml', syntheticXml)
+    await user.upload(fileInput!, file)
+    await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
+
+    expect(await screen.findByRole('heading', { name: 'Revisar leitura' })).toBeDefined()
+    await user.click(screen.getByRole('button', { name: /fiscal-sintetico.xml/i }))
+    expect((screen.getByLabelText('Fornecedor') as HTMLInputElement).value).toBe('Fornecedor Sintético')
+    expect((screen.getByLabelText('Parcela 1 — Vencimento') as HTMLInputElement).value).toBe('2026-12-02')
+
+    await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
+    expect(await screen.findByText(/Obrigação adicionada à prévia desta sessão/i)).toBeDefined()
+    await user.click(screen.getByRole('button', { name: 'Obrigações' }))
+    expect(screen.getByText('Fornecedor Sintético')).toBeDefined()
+    expect(screen.getByText('NF-SINT-101')).toBeDefined()
+  })
+
+  it('keeps every synthetic XML installment editable and creates all of them after confirmation', async () => {
+    const user = userEvent.setup()
+    const xmlWithTwoInstallments = syntheticXml.replace(
+      '<nDup>01</nDup><dVenc>2026-12-02</dVenc><vDup>249.90</vDup>',
+      '<nDup>01</nDup><dVenc>2026-12-02</dVenc><vDup>124.95</vDup></dup><dup><nDup>02</nDup><dVenc>2027-01-02</dVenc><vDup>124.95</vDup>',
+    )
+    const { container } = render(<App />)
+    await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    await user.upload(fileInput, syntheticFile('parcelas-sinteticas.xml', 'text/xml', xmlWithTwoInstallments))
+    await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
+    await user.click(await screen.findByRole('button', { name: /parcelas-sinteticas.xml/i }))
+
+    expect((screen.getByLabelText('Parcela 1 — Valor') as HTMLInputElement).value).toBe('124.95')
+    expect((screen.getByLabelText('Parcela 2 — Valor') as HTMLInputElement).value).toBe('124.95')
+    await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
+    await user.click(screen.getByRole('button', { name: 'Obrigações' }))
+
+    const importedRows = screen.getAllByRole('row').filter((row) => row.textContent?.includes('Fornecedor Sintético'))
+    expect(importedRows).toHaveLength(2)
+    expect(importedRows[0].textContent).toContain('01/02')
+    expect(importedRows[1].textContent).toContain('02/02')
+  })
+
+  it('analyzes a synthetic scanned-style PDF locally and marks the page for OCR', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+    await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    await user.upload(fileInput, await syntheticPdf())
+    await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
+
+    expect((await screen.findByRole('status')).textContent).toMatch(/sem texto pesquisável; OCR ainda pendente/i)
+    expect(screen.getByText('Sem texto pesquisável · OCR pendente')).toBeDefined()
+    expect(screen.getByText(/1 pág\. · 0 com texto · 1 sem texto/)).toBeDefined()
+  })
+
+  it('detects searchable text in a synthetic PDF without claiming OCR or field extraction', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+    await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    await user.upload(fileInput, await syntheticPdf('Synthetic supplier, due date 2027-01-15, total 1234.50'))
+    await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
+
+    expect((await screen.findByRole('status')).textContent).toMatch(/1 página com texto selecionável e 0 sem texto pesquisável/i)
+    expect(screen.getByText('Texto pesquisável · campos pendentes')).toBeDefined()
+  })
+})

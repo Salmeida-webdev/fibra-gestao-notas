@@ -1,0 +1,41 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Environment files and local secrets
+.env
+.env.*
+!.env.example
+
+# Customer documents and local databases must never be versioned
+*.pdf
+*.zip
+*.db
+*.sqlite
+*.sqlite3
+por.traineddata
+
+# Local/private QA material
+qa/private*
+qa/LEITURA_BASELINE.md
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

@@ -1,0 +1,53 @@
+{
+  "name": "fibra-gestao-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint src",
+    "test": "vitest run",
+    "test:ocr:poc": "vitest run --reporter=verbose qa/tesseract-por-poc.test.ts",
+    "benchmark:generate": "node qa/generate-reader-benchmark.mjs",
+    "benchmark:ocr:local": "node qa/run-tesseract-synthetic-benchmark.mjs",
+    "test:watch": "vitest",
+    "typecheck": "tsc -b --pretty false",
+    "preview": "vite preview",
+    "test:database": "node scripts/test-database.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.0",
+    "date-fns": "^4.4.0",
+    "exceljs": "^4.4.0",
+    "fast-xml-parser": "^5.12.1",
+    "lucide-react": "^1.73.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.16",
+    "@tesseract.js-data/por": "1.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.10",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "jsdom": "^31.0.1",
+    "oxlint": "^1.90.0",
+    "tesseract.js": "7.0.0",
+    "typescript": "~7.0.2",
+    "unzipper": "^0.10.14",
+    "vite": "^8.3.6",
+    "vitest": "^5.1.0"
+  },
+  "description": "Painel web de gestão de notas, boletos, faturas e vencimentos da FIBRA",
+  "overrides": {
+    "exceljs": {
+      "uuid": "^11.1.1"
+    }
+  }
+}
