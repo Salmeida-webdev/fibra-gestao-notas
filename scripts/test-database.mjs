@@ -58,7 +58,7 @@ try {
   for (const file of [
     '20261116122740_initial_schema.sql',
     '20261116124132_private_rls_helpers.sql',
-    '20261116190000_live_workflow.sql',
+    '20261116150508_live_workflow.sql',
   ]) {
     const migration = await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8')
     await database.exec(migration)
