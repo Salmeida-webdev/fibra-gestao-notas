@@ -96,7 +96,7 @@ describe('FIBRA dashboard preview', () => {
     await user.upload(fileInput, await syntheticPdf())
     await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
 
-    expect((await screen.findByRole('status')).textContent).toMatch(/sem texto pesquisável; OCR ainda pendente/i)
+    expect((await screen.findByRole('status')).textContent).toMatch(/sem texto pesquisável; OCR ainda não está ativo na prévia/i)
     expect(screen.getByText('Sem texto pesquisável · OCR pendente')).toBeDefined()
     expect(screen.getByText(/1 pág\. · 0 com texto · 1 sem texto/)).toBeDefined()
   })
