@@ -38,13 +38,13 @@ export default function AuthScreen() {
   }
 
   if (!supabase) {
-    return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><div className="brand-mark"><span>F</span><i /></div><div><strong>FIBRA</strong><small>GESTÃO DE NOTAS</small></div></div><h1>Configuração pendente</h1><p>Este ambiente ainda não recebeu as variáveis públicas do Supabase. O painel permanece protegido até a integração ser concluída.</p></section></main>
+    return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><img className="brand-logo" src="/fibra-logo.svg" alt="FIBRA — engenharia de instalações" /></div><h1>Configuração pendente</h1><p>Este ambiente ainda não recebeu as variáveis públicas do Supabase. O painel permanece protegido até a integração ser concluída.</p></section></main>
   }
 
   return (
     <main className="auth-shell">
       <section className="auth-card">
-        <div className="auth-brand"><div className="brand-mark"><span>F</span><i /></div><div><strong>FIBRA</strong><small>GESTÃO DE NOTAS</small></div></div>
+        <div className="auth-brand"><img className="brand-logo" src="/fibra-logo.svg" alt="FIBRA — engenharia de instalações" /></div>
         <div className="auth-icon">{resetMode ? <KeyRound size={21} /> : <LockKeyhole size={21} />}</div>
         <div className="auth-heading"><div className="eyebrow">ÁREA FINANCEIRA SEGURA</div><h1>{resetMode ? 'Recuperar acesso' : 'Acesse seu painel'}</h1><p>{resetMode ? 'Enviaremos as instruções para o e-mail cadastrado.' : 'Entre com o acesso disponibilizado pela administradora.'}</p></div>
         <form className="auth-form" onSubmit={submit}>
@@ -89,5 +89,5 @@ export function PasswordSetupScreen({ onComplete }: { onComplete: () => void }) 
       setBusy(false)
     }
   }
-  return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><div className="brand-mark"><span>F</span><i /></div><div><strong>FIBRA</strong><small>GESTÃO DE NOTAS</small></div></div><div className="auth-icon"><KeyRound size={21} /></div><div className="auth-heading"><div className="eyebrow">PRIMEIRO ACESSO</div><h1>Crie sua senha</h1><p>Defina uma senha para acessar o painel da empresa.</p></div><form className="auth-form" onSubmit={submit}><label><span>Nova senha</span><input type="password" autoComplete="new-password" minLength={10} required value={password} onChange={(event) => setPassword(event.target.value)} /></label><label><span>Confirme a senha</span><input type="password" autoComplete="new-password" minLength={10} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>{message && <div className="auth-message" role="status">{message}</div>}<button className="button button-primary auth-submit" type="submit" disabled={busy}>{busy ? 'Salvando…' : 'Salvar senha'} <ArrowRight size={16} /></button></form><div className="auth-footer">Use uma senha exclusiva para esta conta.</div></section></main>
+  return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><img className="brand-logo" src="/fibra-logo.svg" alt="FIBRA — engenharia de instalações" /></div><div className="auth-icon"><KeyRound size={21} /></div><div className="auth-heading"><div className="eyebrow">PRIMEIRO ACESSO</div><h1>Crie sua senha</h1><p>Defina uma senha para acessar o painel da empresa.</p></div><form className="auth-form" onSubmit={submit}><label><span>Nova senha</span><input type="password" autoComplete="new-password" minLength={10} required value={password} onChange={(event) => setPassword(event.target.value)} /></label><label><span>Confirme a senha</span><input type="password" autoComplete="new-password" minLength={10} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>{message && <div className="auth-message" role="status">{message}</div>}<button className="button button-primary auth-submit" type="submit" disabled={busy}>{busy ? 'Salvando…' : 'Salvar senha'} <ArrowRight size={16} /></button></form><div className="auth-footer">Use uma senha exclusiva para esta conta.</div></section></main>
 }
