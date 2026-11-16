@@ -1,28 +1,48 @@
 # FIBRA · Gestão de Notas
 
-Aplicação web em React, TypeScript e Vite para organizar notas fiscais, faturas, boletos, vencimentos, pagamentos e exportações financeiras.
+Painel web para revisar e acompanhar notas fiscais, faturas, boletos e vencimentos da FIBRA.
 
-## Estado do projeto
+## Funcionalidades
 
-Este repositório contém um protótipo funcional de interface e módulos de domínio. Ainda não é uma aplicação pronta para produção.
+- Dashboard com obrigações em aberto, vencidas, próximas do vencimento, aguardando revisão e documentos recebidos no mês.
+- Importação de XML fiscal no navegador, com campos estruturados.
+- Upload privado de PDF e imagem para extração pelo LlamaParse.
+- Revisão humana dos campos, parcelas e páginas de origem antes de criar uma obrigação.
+- Vínculos entre título, boleto, continuação e apoio somente quando há referência explícita, legível e única. Página de apoio não cria cobrança.
+- Registro de pagamento por parcela e janela configurável de alerta.
+- Exportação Excel com intervalo de datas, valores e sinalização visual.
+- Autenticação Supabase sem cadastro público e isolamento por organização via RLS.
 
-- O dashboard e as telas de gestão usam dados demonstrativos mantidos na sessão do navegador.
-- O leitor de XML fiscal extrai dados estruturados localmente.
-- PDFs podem ser verificados por página para detectar texto selecionável; os campos financeiros ainda não são extraídos do PDF.
-- OCR não está integrado ao fluxo do produto.
-- Supabase Auth, banco de dados e Storage ainda precisam ser conectados e homologados.
-- Não há documentos reais da cliente no repositório. Os arquivos de referência e testes privados ficam fora do controle de versão.
+A leitura automática é uma proposta para revisão. Não existe garantia de extração perfeita para qualquer documento; documentos ilegíveis ou sem evidência suficiente permanecem para preenchimento/conferência manual.
 
-## Executar localmente
+## Stack e arquitetura
 
-Requisitos: Node.js 22 ou superior e npm.
+- React, TypeScript e Vite; hospedagem estática no Netlify.
+- Supabase Auth, Postgres com RLS e Storage privado.
+- Edge Function Supabase autenticada para falar com a API LlamaParse. A chave do provedor nunca vai ao navegador.
+- XML é lido localmente. PDF e imagem são enviados ao Supabase e, após uma ação do usuário, processados uma vez pelo LlamaParse em tier `cost_effective`.
+- Nenhuma Netlify Function é necessária no fluxo planejado; isso mantém o processamento fora do consumo mensal da hospedagem Netlify.
+
+## Desenvolvimento local
+
+Requisitos: Node.js 22+ e npm.
 
 ```bash
-npm install
+npm ci
+cp .env.example .env.local
 npm run dev
 ```
 
-Verificações disponíveis:
+Preencha `.env.local` apenas com os valores públicos do Supabase:
+
+```env
+VITE_SUPABASE_URL=https://<project-ref>.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
+```
+
+Nunca coloque `service_role`, senhas, tokens LlamaParse ou outros segredos em variáveis `VITE_*`.
+
+## Verificações
 
 ```bash
 npm run typecheck
@@ -32,16 +52,32 @@ npm run test:database
 npm run build
 ```
 
-## Arquitetura prevista
+Os testes do repositório usam dados sintéticos. Eles não substituem a homologação com os documentos autorizados da cliente.
 
-- **Netlify:** hospedagem da interface web.
-- **Supabase Auth:** autenticação da equipe.
-- **Supabase Postgres:** documentos, fornecedores, obrigações, parcelas, pagamentos e auditoria, com RLS por organização.
-- **Supabase Storage privado:** originais de documentos.
-- **Processamento de documentos:** deve ser medido por campos, parcelas, vínculos e exclusão de páginas de apoio; reconhecer texto isoladamente não é critério de aprovação.
+## Configuração Supabase
 
-Credenciais privilegiadas devem ficar no servidor. Variáveis `VITE_*` ficam visíveis no navegador e não podem conter service-role keys, senhas ou segredos de provedores.
+1. Aplique as migrações em ordem: schema inicial, helpers privados de RLS e fluxo de confirmação.
+2. Mantenha o bucket `financial-documents` privado e o cadastro público desativado.
+3. Configure Auth > URL Configuration com o domínio de produção `https://fibraengenharia.netlify.app` e os redirects locais usados no desenvolvimento.
+4. Implante a Edge Function `process-document` com verificação JWT obrigatória.
+5. Cadastre `LLAMA_CLOUD_API_KEY` e `LLAMA_CLOUD_PROJECT_ID` apenas nos secrets da Edge Function Supabase.
+6. Convide o usuário autorizado pelo painel Supabase e crie a organização/membership inicial como administradora antes de liberar o acesso.
 
-## Netlify
+A organização inicial e o convite dependem do e-mail confirmado da cliente. Não há usuário ou dados de empresa pré-carregados.
 
-O arquivo `netlify.toml` define o comando de build e o fallback da SPA. A conexão do repositório, as variáveis públicas do Supabase, as políticas de acesso, o OCR e a homologação dos documentos reais precisam ser concluídos antes de usar o sistema com dados da cliente.
+## Configuração Netlify
+
+- Repositório conectado: `Salmeida-webdev/fibra-gestao-notas`.
+- Build: `npm run build`; publicação: `dist`.
+- Variáveis públicas necessárias nos contextos de preview e produção: `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY`.
+- O domínio atual do site é `https://fibraengenharia.netlify.app`.
+- Proteção do aplicativo é feita pelo Supabase Auth; o acesso SSO da equipe Netlify precisa estar desligado para a cliente conseguir abrir o site, somente depois de o login do aplicativo estar configurado e validado.
+
+O deploy de preview deve passar por CI antes de publicar a versão de produção. Não publique com variáveis ausentes, secrets no frontend ou sem uma conta de teste autorizada.
+
+## Privacidade e controle de uso
+
+- Os arquivos originais ficam no Storage privado do Supabase e são acessados na revisão por URL temporária assinada.
+- O LlamaParse recebe PDFs/imagens somente quando a pessoa inicia a importação. O fluxo não faz retries automáticos e não reenvia arquivos já processados.
+- O aplicativo não grava texto OCR corrido; persiste os campos estruturados, status de revisão, evidências de vínculo e metadados de página necessários ao fluxo.
+- Monitore a utilização do LlamaParse e o limite mensal acordado antes de processar lotes grandes. Não use documentos sem autorização.

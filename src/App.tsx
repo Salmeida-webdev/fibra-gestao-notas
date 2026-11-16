@@ -1,4 +1,8 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { User } from '@supabase/supabase-js'
+import AuthScreen, { PasswordSetupScreen } from './AuthScreen'
+import { supabase } from './lib/supabase'
+import { confirmReview as saveConfirmedReview, loadWorkspace, persistXmlImport, saveDueSoonDays, setInstallmentPaid, uploadAndProcessDocument, type WorkspaceSnapshot } from './lib/workspace-repository'
 import {
   AlertCircle, ArrowRight, Bell, CalendarDays, Check, CheckCircle2,
   ChevronDown, CircleDollarSign, ClipboardCheck, CloudUpload, Download,
@@ -102,19 +106,114 @@ function statusFor(installment: InstallmentRecord, dueSoonDays: number): { label
   return { label: 'Em aberto', tone: 'open' }
 }
 
+const demoMode = import.meta.env.MODE === 'test' || import.meta.env.VITE_DEMO_MODE === 'true'
+
 function App() {
   const [page, setPage] = useState<Page>('dashboard')
   const [obligationFilter, setObligationFilter] = useState<FilterMode>('all')
-  const [obligations, setObligations] = useState(demoObligations)
-  const [reviews, setReviews] = useState(demoReviewItems)
+  const [obligations, setObligations] = useState<ObligationRecord[]>(demoMode ? demoObligations : [])
+  const [reviews, setReviews] = useState<ReviewDraft[]>(demoMode ? demoReviewItems : [])
   const [dueSoonDays, setDueSoonDays] = useState(7)
   const [toast, setToast] = useState('')
   const [query, setQuery] = useState('')
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [user, setUser] = useState<User | null>(null)
+  const [authState, setAuthState] = useState<'loading' | 'signed_in' | 'signed_out'>(() =>
+    demoMode ? 'signed_in' : supabase ? 'loading' : 'signed_out',
+  )
+  const [needsPasswordSetup, setNeedsPasswordSetup] = useState(() => {
+    if (typeof window === 'undefined') return false
+    const inviteType = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('type')
+    return inviteType === 'invite' || inviteType === 'recovery'
+  })
+  const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null)
+  const [workspaceState, setWorkspaceState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
 
-  const metrics = useMemo(() => calculateDashboardMetrics(obligations, {
-    today, dueSoonDays, awaitingReviewCount: reviews.length,
-  }), [obligations, dueSoonDays, reviews.length])
+  useEffect(() => {
+    if (demoMode || !supabase) return
+    let active = true
+    const currentUserIdRef = { current: null as string | null }
+    const updateSession = (sessionUser: User | null) => {
+      const nextUserId = sessionUser?.id ?? null
+      if (currentUserIdRef.current !== nextUserId) {
+        currentUserIdRef.current = nextUserId
+        setWorkspace(null)
+        setWorkspaceState('loading')
+        setObligations([])
+        setReviews([])
+        setDueSoonDays(7)
+      }
+      setUser(sessionUser)
+      setAuthState(sessionUser ? 'signed_in' : 'signed_out')
+    }
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return
+      if (event === 'PASSWORD_RECOVERY') setNeedsPasswordSetup(true)
+      updateSession(session?.user ?? null)
+    })
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return
+      const sessionUser = error ? null : data.session?.user ?? null
+      updateSession(sessionUser)
+    })
+    return () => {
+      active = false
+      subscription.unsubscribe()
+    }
+  }, [])
+
+  const workspaceUserId = user?.id
+
+  useEffect(() => {
+    if (demoMode || !workspaceUserId) return
+    let active = true
+    void loadWorkspace(workspaceUserId).then((snapshot) => {
+      if (!active) return
+      if (!snapshot) {
+        setWorkspace(null)
+        setWorkspaceState('missing')
+        return
+      }
+      setWorkspace(snapshot)
+      setObligations(snapshot.obligations)
+      setReviews(snapshot.reviews)
+      setDueSoonDays(snapshot.dueSoonDays)
+      setWorkspaceState('ready')
+    }).catch(() => {
+      if (!active) return
+      setWorkspaceState('error')
+    })
+    return () => { active = false }
+  }, [workspaceUserId])
+
+  const refreshWorkspace = async () => {
+    if (demoMode || !user) return
+    try {
+      const snapshot = await loadWorkspace(user.id)
+      if (!snapshot) {
+        setWorkspaceState('missing')
+        return
+      }
+      setWorkspace(snapshot)
+      setObligations(snapshot.obligations)
+      setReviews(snapshot.reviews)
+      setDueSoonDays(snapshot.dueSoonDays)
+      setWorkspaceState('ready')
+    } catch {
+      showToast('Não foi possível atualizar os dados agora. Tente novamente.')
+    }
+  }
+
+  const importedDates = demoMode
+    ? obligations.map((obligation) => obligation.createdAt)
+    : workspace?.receivedAtDates ?? []
+  const importedThisMonth = importedDates.filter((value) => value.slice(0, 7) === today.slice(0, 7)).length
+  const metrics = useMemo(() => {
+    const calculated = calculateDashboardMetrics(obligations, {
+      today, dueSoonDays, awaitingReviewCount: reviews.length,
+    })
+    return { ...calculated, receivedThisMonthCount: importedThisMonth }
+  }, [obligations, dueSoonDays, reviews.length, importedThisMonth])
 
   const openPage = (nextPage: Page, filter: FilterMode = 'all') => {
     setPage(nextPage)
@@ -127,17 +226,36 @@ function App() {
     window.setTimeout(() => setToast(''), 3200)
   }
 
-  const markPaid = (obligationId: string, installmentId: string) => {
-    setObligations((current) => current.map((obligation) => obligation.id !== obligationId ? obligation : {
-      ...obligation,
-      installments: obligation.installments.map((installment) => installment.id !== installmentId ? installment : {
-        ...installment, status: 'paid', paidAt: today,
-      }),
-    }))
-    showToast('Pagamento registrado nesta prévia. A integração com o banco ainda não está conectada.')
+  const markPaid = async (obligationId: string, installmentId: string) => {
+    if (demoMode) {
+      setObligations((current) => current.map((obligation) => obligation.id !== obligationId ? obligation : {
+        ...obligation,
+        installments: obligation.installments.map((installment) => installment.id !== installmentId ? installment : {
+          ...installment, status: 'paid', paidAt: today,
+        }),
+      }))
+      showToast('Pagamento registrado na prévia desta sessão.')
+      return
+    }
+    if (!user || !workspace) return
+    try {
+      const match = obligations.find((obligation) => obligation.id === obligationId)
+        ?.installments.find((installment) => installment.id === installmentId)
+      if (!match) throw new Error('INSTALLMENT_NOT_FOUND')
+      await setInstallmentPaid({
+        organizationId: workspace.organization.id,
+        installmentId,
+        paidAt: today,
+        userId: user.id,
+      })
+      await refreshWorkspace()
+      showToast('Pagamento registrado.')
+    } catch {
+      showToast('Não foi possível registrar o pagamento. Atualize a lista e tente novamente.')
+    }
   }
 
-  const confirmReview = (draft: ReviewDraft, fields: ReviewedFieldValues) => {
+  const confirmReview = async (draft: ReviewDraft, fields: ReviewedFieldValues) => {
     const obligation = obligationFromReview(fields, {
       id: `session-${Date.now()}`,
       createdAt: new Date().toISOString(),
@@ -146,9 +264,50 @@ function App() {
       showToast('Preencha fornecedor, vencimento válido e valor antes de confirmar.')
       return
     }
-    setObligations((current) => [obligation, ...current])
-    setReviews((current) => current.filter((item) => item.id !== draft.id))
-    showToast('Obrigação adicionada à prévia desta sessão. Ainda não foi salva no banco.')
+    if (demoMode) {
+      setObligations((current) => [obligation, ...current])
+      setReviews((current) => current.filter((item) => item.id !== draft.id))
+      showToast('Obrigação adicionada à prévia desta sessão.')
+      return
+    }
+    if (!user || !workspace) return
+    try {
+      await saveConfirmedReview({
+        organizationId: workspace.organization.id,
+        userId: user.id,
+        draft,
+        fields,
+      })
+      await refreshWorkspace()
+      showToast('Obrigação confirmada e salva.')
+    } catch {
+      showToast('Não foi possível salvar. Confira os campos e sua conexão.')
+    }
+  }
+
+  const changeDueSoonDays = async (days: number) => {
+    if (demoMode) {
+      setDueSoonDays(days)
+      return
+    }
+    if (!workspace) return
+    try {
+      await saveDueSoonDays({ organizationId: workspace.organization.id, days })
+      setDueSoonDays(days)
+      showToast('Prazo do alerta atualizado.')
+    } catch {
+      showToast('Não foi possível salvar o prazo do alerta.')
+    }
+  }
+
+  const handleParsedDrafts = async (drafts: ReviewDraft[]) => {
+    if (demoMode) {
+      setReviews((current) => [...drafts, ...current])
+      if (drafts.length) openPage('review')
+      return
+    }
+    await refreshWorkspace()
+    if (drafts.length) openPage('review')
   }
 
   const filteredObligations = useMemo(() => obligations.filter((obligation) => {
@@ -165,7 +324,28 @@ function App() {
     })
   }), [obligations, obligationFilter, dueSoonDays, query])
 
+  if (!demoMode) {
+    if (authState === 'loading') return <LoadingScreen message="Verificando acesso seguro…" />
+    const liveSupabase = supabase
+    if (!liveSupabase || authState === 'signed_out') return <AuthScreen />
+    if (needsPasswordSetup) return <PasswordSetupScreen onComplete={() => setNeedsPasswordSetup(false)} />
+    if (workspaceState === 'loading') return <LoadingScreen message="Carregando o painel…" />
+    if (workspaceState === 'missing') {
+      return <AccessScreen onSignOut={() => { void liveSupabase.auth.signOut() }} message="Sua conta ainda não está vinculada à empresa. Peça à administradora para liberar o acesso." />
+    }
+    if (workspaceState === 'error') {
+      return <AccessScreen onSignOut={() => { void liveSupabase.auth.signOut() }} message="Não foi possível carregar os dados da empresa. Confira a conexão e tente entrar novamente." />
+    }
+  }
+
   const pageTitle = navItems.find((item) => item.id === page)?.label ?? 'Visão geral'
+  const displayName = user
+    ? String(user.user_metadata?.full_name ?? user.email?.split('@')[0] ?? 'Equipe')
+    : 'Glaucia'
+  const organizationName = workspace?.organization.name ?? 'FIBRA Engenharia'
+  const roleLabel = workspace?.role === 'administrator' ? 'Administradora'
+    : workspace?.role === 'operator' ? 'Operação' : workspace?.role === 'viewer' ? 'Consulta' : 'Prévia'
+  const canWrite = demoMode || workspace?.role === 'administrator' || workspace?.role === 'operator'
 
   return (
     <div className="app-shell">
@@ -176,7 +356,7 @@ function App() {
           <button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Fechar menu"><X size={19} /></button>
         </div>
 
-        <div className="workspace-label">ÁREA FINANCEIRA</div>
+        <div className="workspace-label">{organizationName.toLocaleUpperCase('pt-BR')}</div>
         <nav className="side-nav" aria-label="Navegação principal">
           {navItems.map((item) => {
             const Icon = item.icon
@@ -200,9 +380,9 @@ function App() {
           <div className="help-icon"><ShieldCheck size={18} /></div>
           <div><strong>Seus dados protegidos</strong><span>Acesso privado à sua empresa</span></div>
         </div>
-        <button className="account-switcher" onClick={() => openPage('settings')}>
-          <div className="avatar avatar-sidebar">G</div>
-          <div className="account-copy"><strong>Glaucia</strong><span>Administradora</span></div>
+        <button className="account-switcher" onClick={() => demoMode ? openPage('settings') : void supabase?.auth.signOut()} title={demoMode ? 'Abrir administração' : 'Sair da conta'}>
+          <div className="avatar avatar-sidebar">{displayName.slice(0, 1).toLocaleUpperCase('pt-BR')}</div>
+          <div className="account-copy"><strong>{displayName}</strong><span>{roleLabel}</span></div>
           <ChevronDown size={16} />
         </button>
       </aside>
@@ -223,16 +403,16 @@ function App() {
             <button className="icon-button notification-button" aria-label="Notificações" onClick={() => openPage('obligations', 'soon')}>
               <Bell size={18} /><span className="notification-dot" />
             </button>
-            <button className="avatar avatar-top" onClick={() => openPage('settings')} aria-label="Abrir administração">G</button>
+            <button className="avatar avatar-top" onClick={() => demoMode ? openPage('settings') : void supabase?.auth.signOut()} aria-label={demoMode ? 'Abrir administração' : 'Sair da conta'}>{displayName.slice(0, 1).toLocaleUpperCase('pt-BR')}</button>
           </div>
         </header>
 
         <div className="page-content">
-          <div className="preview-banner">
+          {demoMode && <div className="preview-banner">
             <div className="preview-banner-icon"><Sparkles size={16} /></div>
-            <span><strong>Prévia de desenvolvimento.</strong> Dados demonstrativos; Supabase e OCR ainda não conectados. Arquivos selecionados não são enviados.</span>
+            <span><strong>Prévia de desenvolvimento.</strong> Dados demonstrativos; arquivos não saem do navegador nesta prévia.</span>
             <button aria-label="Fechar aviso" onClick={(event) => event.currentTarget.parentElement?.remove()}><X size={15} /></button>
-          </div>
+          </div>}
 
           {page === 'dashboard' && (
             <DashboardPage
@@ -242,13 +422,21 @@ function App() {
               dueSoonDays={dueSoonDays}
               onNavigate={openPage}
               onImport={() => openPage('import')}
+              receivedAtDates={importedDates}
+              userName={displayName}
             />
           )}
-          {page === 'import' && <ImportPage onToast={showToast} onParsedDrafts={(drafts) => {
-            setReviews((current) => [...drafts, ...current])
-            openPage('review')
-          }} />}
-          {page === 'review' && <ReviewPage items={reviews} onConfirm={confirmReview} />}
+          {page === 'import' && <ImportPage
+            onToast={showToast}
+            onParsedDrafts={handleParsedDrafts}
+            demoMode={demoMode}
+            liveContext={!demoMode && user && workspace ? {
+              organizationId: workspace.organization.id,
+              userId: user.id,
+              canWrite,
+            } : null}
+          />}
+          {page === 'review' && <ReviewPage items={reviews} onConfirm={confirmReview} demoMode={demoMode} />}
           {(page === 'obligations' || page === 'payments') && (
             <ObligationsPage
               title={page === 'payments' ? 'Pagamentos' : 'Obrigações'}
@@ -261,12 +449,20 @@ function App() {
             />
           )}
           {page === 'reports' && <ReportsPage obligations={obligations} dueSoonDays={dueSoonDays} onToast={showToast} />}
-          {page === 'settings' && <SettingsPage dueSoonDays={dueSoonDays} onChange={setDueSoonDays} />}
+          {page === 'settings' && <SettingsPage dueSoonDays={dueSoonDays} onChange={changeDueSoonDays} organizationName={organizationName} roleLabel={roleLabel} />}
         </div>
       </main>
       {toast && <div className="toast" role="status"><CheckCircle2 size={18} />{toast}</div>}
     </div>
   )
+}
+
+function LoadingScreen({ message }: { message: string }) {
+  return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><div className="brand-mark"><span>F</span><i /></div><div><strong>FIBRA</strong><small>GESTÃO DE NOTAS</small></div></div><p>{message}</p></section></main>
+}
+
+function AccessScreen({ message, onSignOut }: { message: string; onSignOut: () => void }) {
+  return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><div className="brand-mark"><span>F</span><i /></div><div><strong>FIBRA</strong><small>GESTÃO DE NOTAS</small></div></div><div className="auth-icon"><ShieldCheck size={21} /></div><h1>Acesso não liberado</h1><p>{message}</p><button className="button button-secondary auth-signout" onClick={onSignOut}>Sair</button></section></main>
 }
 
 interface DashboardPageProps {
@@ -276,9 +472,11 @@ interface DashboardPageProps {
   dueSoonDays: number
   onNavigate: (page: Page, filter?: FilterMode) => void
   onImport: () => void
+  receivedAtDates: string[]
+  userName: string
 }
 
-function DashboardPage({ metrics, obligations, reviews, dueSoonDays, onNavigate, onImport }: DashboardPageProps) {
+function DashboardPage({ metrics, obligations, reviews, dueSoonDays, onNavigate, onImport, receivedAtDates, userName }: DashboardPageProps) {
   const weekday = new Intl.DateTimeFormat('pt-BR', { weekday: 'long' }).format(new Date(`${today}T12:00:00`)).toLocaleUpperCase('pt-BR')
   const cards = [
     { label: 'Em aberto', value: metrics.openCount, detail: formatMoney(metrics.openCents), icon: CircleDollarSign, tone: 'blue', filter: 'open' as FilterMode },
@@ -287,6 +485,21 @@ function DashboardPage({ metrics, obligations, reviews, dueSoonDays, onNavigate,
     { label: 'Aguardando revisão', value: metrics.awaitingReviewCount, detail: 'documentos para conferir', icon: ClipboardCheck, tone: 'purple', filter: 'all' as FilterMode },
     { label: 'Recebidas neste mês', value: metrics.receivedThisMonthCount, detail: 'notas e títulos registrados', icon: FileCheck2, tone: 'green', filter: 'all' as FilterMode },
   ]
+  const monthlyFlow = Array.from({ length: 4 }, (_, index) => {
+    const monthsBack = 3 - index
+    const date = new Date(`${today}T12:00:00`)
+    date.setDate(1)
+    date.setMonth(date.getMonth() - monthsBack)
+    const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+    return {
+      key: monthKey,
+      month: new Intl.DateTimeFormat('pt-BR', { month: 'short' }).format(date).replace('.', ''),
+      value: receivedAtDates.filter((value) => value.slice(0, 7) === monthKey).length,
+      current: monthsBack === 0,
+    }
+  })
+  const chartMax = Math.max(60, ...monthlyFlow.map((item) => item.value))
+  const withinMonthlyRange = metrics.receivedThisMonthCount >= 30 && metrics.receivedThisMonthCount <= 60
   const upcoming = obligations.flatMap((obligation) => obligation.installments.map((installment) => ({ obligation, installment })))
     .filter(({ installment }) => installment.status === 'open' && installment.dueDate && installment.dueDate >= today)
     .sort((a, b) => (a.installment.dueDate ?? '').localeCompare(b.installment.dueDate ?? ''))
@@ -295,7 +508,7 @@ function DashboardPage({ metrics, obligations, reviews, dueSoonDays, onNavigate,
   return (
     <>
       <div className="page-heading heading-dashboard">
-        <div><div className="eyebrow">{weekday} · VISÃO FINANCEIRA</div><h1>Bom dia, Glaucia <span className="wave">✦</span></h1><p>Acompanhe suas notas, compromissos e vencimentos em um só lugar.</p></div>
+        <div><div className="eyebrow">{weekday} · VISÃO FINANCEIRA</div><h1>Bom dia, {userName} <span className="wave">✦</span></h1><p>Acompanhe suas notas, compromissos e vencimentos em um só lugar.</p></div>
         <div className="heading-actions"><span className="date-pill"><CalendarDays size={15} />{formatLongDate(today)}</span><button className="button button-primary" onClick={onImport}><FileInput size={17} />Importar documentos</button></div>
       </div>
 
@@ -320,15 +533,15 @@ function DashboardPage({ metrics, obligations, reviews, dueSoonDays, onNavigate,
             <button className="select-button">Últimos 4 meses <ChevronDown size={15} /></button>
           </div>
           <div className="chart-legend"><span><i className="legend-dot legend-primary" />Notas recebidas</span><span><i className="legend-dot legend-muted" />Média mensal</span></div>
-          <div className="bar-chart" role="img" aria-label="Gráfico demonstrativo de notas recebidas por mês">
-            {[{ month: 'Ago', value: 46 }, { month: 'Set', value: 35 }, { month: 'Out', value: 57 }, { month: 'Nov', value: 42 }].map((item) => (
-              <div className="bar-column" key={item.month}>
-                <span className="bar-value">{item.value}</span><div className="bar-track"><div className={`bar-fill ${item.month === 'Nov' ? 'bar-current' : ''}`} style={{ height: `${Math.max(14, item.value / 60 * 100)}%` }} /></div><span className="bar-month">{item.month}</span>
+          <div className="bar-chart" role="img" aria-label="Quantidade real de documentos recebidos por mês">
+            {monthlyFlow.map((item) => (
+              <div className="bar-column" key={item.key}>
+                <span className="bar-value">{item.value}</span><div className="bar-track"><div className={`bar-fill ${item.current ? 'bar-current' : ''}`} style={{ height: `${Math.max(5, item.value / chartMax * 100)}%` }} /></div><span className="bar-month">{item.month}</span>
               </div>
             ))}
-            <div className="average-line"><span>média de referência · 30 a 60 notas/mês</span></div>
+            <div className="average-line"><span>faixa de fluxo esperada · 30 a 60 notas/mês</span></div>
           </div>
-          <div className="chart-footnote"><span><span className="footnote-dot" />Dentro da faixa mensal esperada</span><button onClick={() => onNavigate('obligations')}>Ver documentos <ArrowRight size={15} /></button></div>
+          <div className="chart-footnote"><span><span className="footnote-dot" />{withinMonthlyRange ? 'Dentro da faixa mensal esperada' : 'Fora da faixa mensal de referência'}</span><button onClick={() => onNavigate('obligations')}>Ver documentos <ArrowRight size={15} /></button></div>
         </div>
 
         <div className="panel due-panel">
@@ -385,9 +598,17 @@ interface SelectedImportFile {
   pdfSummary?: PdfTextLayerSummary
 }
 
-function ImportPage({ onToast, onParsedDrafts }: {
+interface LiveImportContext {
+  organizationId: string
+  userId: string
+  canWrite: boolean
+}
+
+function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   onToast: (message: string) => void
-  onParsedDrafts: (drafts: ReviewDraft[]) => void
+  onParsedDrafts: (drafts: ReviewDraft[]) => void | Promise<void>
+  demoMode: boolean
+  liveContext: LiveImportContext | null
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<SelectedImportFile[]>([])
@@ -402,69 +623,125 @@ function ImportPage({ onToast, onParsedDrafts }: {
     ])
     if (incoming.length === 0) onToast('Selecione um PDF, XML ou imagem compatível.')
   }
+
   const processFiles = async () => {
-    const xmlFiles = files.filter((item) => item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
-    const pdfFiles = files.filter((item) => item.file.name.toLocaleLowerCase('pt-BR').endsWith('.pdf'))
-    const imageFiles = files.filter((item) => !item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml') && !item.file.name.toLocaleLowerCase('pt-BR').endsWith('.pdf'))
     if (files.length === 0) {
       onToast('Adicione um PDF, XML ou imagem antes de iniciar a análise.')
+      return
+    }
+    if (!demoMode && !liveContext) {
+      onToast('A sessão ainda não está vinculada a uma empresa.')
+      return
+    }
+    if (liveContext && !liveContext.canWrite) {
+      onToast('Seu perfil pode consultar dados, mas não pode importar documentos.')
       return
     }
 
     setProcessing(true)
     const drafts: ReviewDraft[] = []
-    const failedIds = new Set<string>()
+    const failed = new Set<string>()
     const pdfSummaries = new Map<string, PdfTextLayerSummary>()
     try {
-      for (const entry of xmlFiles) {
+      if (demoMode) {
+        const xmlFiles = files.filter((item) => item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
+        const pdfFiles = files.filter((item) => item.file.name.toLocaleLowerCase('pt-BR').endsWith('.pdf'))
+        const imageFiles = files.filter((item) => !item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml') && !item.file.name.toLocaleLowerCase('pt-BR').endsWith('.pdf'))
+        for (const entry of xmlFiles) {
+          try {
+            const xml = await entry.file.text()
+            if (!xml.trim() || xml.length > 15_000_000) throw new Error('invalid xml size')
+            drafts.push(reviewDraftFromXml(entry.file.name, parseFiscalXml(xml)))
+          } catch {
+            failed.add(`${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`)
+          }
+        }
+        for (const entry of pdfFiles) {
+          const key = `${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`
+          try {
+            const pages = await extractPdfTextPages(entry.file)
+            pdfSummaries.set(key, summarizePdfTextPages(pages))
+          } catch {
+            failed.add(key)
+          }
+        }
+        setFiles((current) => current.map((entry) => {
+          const key = `${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`
+          if (failed.has(key)) return { ...entry, status: 'error', pdfSummary: undefined }
+          if (entry.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml')) return { ...entry, status: 'read' }
+          const pdfSummary = pdfSummaries.get(key)
+          if (pdfSummary) {
+            const status = pdfSummary.pagesWithText === 0
+              ? 'pdf_scan'
+              : pdfSummary.pagesWithoutText > 0 ? 'pdf_mixed' : 'pdf_text'
+            return { ...entry, status, pdfSummary }
+          }
+          return { ...entry, status: 'ocr_pending' }
+        }))
+        if (drafts.length) await onParsedDrafts(drafts)
+        const messages: string[] = []
+        if (xmlFiles.length) messages.push(`${drafts.length} de ${xmlFiles.length} XML lido${drafts.length === 1 ? '' : 's'} localmente para revisão.`)
+        if (pdfSummaries.size) {
+          const pagesWithText = [...pdfSummaries.values()].reduce((sum, summary) => sum + summary.pagesWithText, 0)
+          const pagesWithoutText = [...pdfSummaries.values()].reduce((sum, summary) => sum + summary.pagesWithoutText, 0)
+          messages.push(`${pdfSummaries.size} PDF analisado${pdfSummaries.size === 1 ? '' : 's'} no navegador: ${pagesWithText} página${pagesWithText === 1 ? '' : 's'} com texto selecionável e ${pagesWithoutText} sem texto pesquisável; OCR ainda não está ativo na prévia.`)
+        }
+        if (imageFiles.length) messages.push(`${imageFiles.length} imagem${imageFiles.length === 1 ? '' : 's'} aguardando OCR.`)
+        if (failed.size) messages.push(`${failed.size} arquivo${failed.size === 1 ? '' : 's'} não pôde${failed.size === 1 ? '' : 'ram'} ser analisado.`)
+        onToast(messages.join(' '))
+        return
+      }
+
+      const xmlFiles = files.filter((item) => item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
+      const nonXmlFiles = files.filter((item) => !item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
+      for (const entry of files) {
+        const key = `${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`
+        setFiles((current) => current.map((item) => item.file === entry.file ? { ...item, status: 'ocr_pending' } : item))
         try {
-          const xml = await entry.file.text()
-          if (!xml.trim() || xml.length > 15_000_000) throw new Error('invalid xml size')
-          drafts.push(reviewDraftFromXml(entry.file.name, parseFiscalXml(xml)))
-        } catch {
-          failedIds.add(`${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`)
+          if (entry.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml')) {
+            const xml = await entry.file.text()
+            if (!xml.trim() || xml.length > 15_000_000) throw new Error('XML_SIZE_NOT_ALLOWED')
+            const parsed = reviewDraftFromXml(entry.file.name, parseFiscalXml(xml))
+            drafts.push(await persistXmlImport({
+              organizationId: liveContext!.organizationId,
+              userId: liveContext!.userId,
+              file: entry.file,
+              draft: parsed,
+            }))
+          } else {
+            const parsed = await uploadAndProcessDocument({
+              organizationId: liveContext!.organizationId,
+              userId: liveContext!.userId,
+              file: entry.file,
+            })
+            drafts.push(...parsed)
+          }
+          setFiles((current) => current.map((item) => item.file === entry.file ? { ...item, status: 'read' } : item))
+        } catch (error) {
+          failed.add(key)
+          const code = error instanceof Error ? error.message : ''
+          setFiles((current) => current.map((item) => item.file === entry.file ? { ...item, status: 'error' } : item))
+          if (code === 'DOCUMENT_ALREADY_IMPORTED') onToast('Este documento já foi importado neste espaço.')
         }
       }
-      for (const entry of pdfFiles) {
-        const key = `${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`
-        try {
-          const pages = await extractPdfTextPages(entry.file)
-          pdfSummaries.set(key, summarizePdfTextPages(pages))
-        } catch {
-          failedIds.add(key)
-        }
-      }
-      setFiles((current) => current.map((entry) => {
-        const key = `${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`
-        if (failedIds.has(key)) return { ...entry, status: 'error', pdfSummary: undefined }
-        if (entry.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml')) return { ...entry, status: 'read' }
-        const pdfSummary = pdfSummaries.get(key)
-        if (pdfSummary) {
-          const status = pdfSummary.pagesWithText === 0
-            ? 'pdf_scan'
-            : pdfSummary.pagesWithoutText > 0 ? 'pdf_mixed' : 'pdf_text'
-          return { ...entry, status, pdfSummary }
-        }
-        return { ...entry, status: 'ocr_pending' }
-      }))
-      if (drafts.length) onParsedDrafts(drafts)
+      if (drafts.length) await onParsedDrafts(drafts)
+      const successfulNonXml = nonXmlFiles.filter((entry) =>
+        !failed.has(`${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`),
+      ).length
       const messages: string[] = []
-      if (xmlFiles.length) messages.push(`${drafts.length} de ${xmlFiles.length} XML lido${drafts.length === 1 ? '' : 's'} localmente para revisão.`)
-      if (pdfSummaries.size) {
-        const pagesWithText = [...pdfSummaries.values()].reduce((sum, summary) => sum + summary.pagesWithText, 0)
-        const pagesWithoutText = [...pdfSummaries.values()].reduce((sum, summary) => sum + summary.pagesWithoutText, 0)
-        messages.push(`${pdfSummaries.size} PDF analisado${pdfSummaries.size === 1 ? '' : 's'} no navegador: ${pagesWithText} página${pagesWithText === 1 ? '' : 's'} com texto selecionável e ${pagesWithoutText} sem texto pesquisável; OCR ainda pendente.`)
-      }
-      if (imageFiles.length) messages.push(`${imageFiles.length} imagem${imageFiles.length === 1 ? '' : 's'} aguardando OCR.`)
-      if (failedIds.size) messages.push(`${failedIds.size} arquivo${failedIds.size === 1 ? '' : 's'} não pôde${failedIds.size === 1 ? '' : 'ram'} ser analisado.`)
+      if (xmlFiles.length) messages.push(`${xmlFiles.length - [...failed].filter((key) => xmlFiles.some((entry) => key.startsWith(`${entry.file.name}:`))).length} XML processado${xmlFiles.length === 1 ? '' : 's'} e salvo para revisão.`)
+      if (nonXmlFiles.length) messages.push(`${successfulNonXml} de ${nonXmlFiles.length} PDF/imagem enviado${successfulNonXml === 1 ? '' : 's'} ao LlamaParse; os campos extraídos aguardam confirmação.`)
+      if (drafts.length === 0 && failed.size === 0) messages.push('Os arquivos foram registrados como documentos de apoio; nenhuma cobrança foi criada.')
+      if (failed.size) messages.push(`${failed.size} arquivo${failed.size === 1 ? '' : 's'} não concluiu a leitura. O documento permanece para conferência.`)
       onToast(messages.join(' '))
     } finally {
       setProcessing(false)
     }
   }
+
   return (
     <>
-      <div className="page-heading"><div><div className="eyebrow">ENTRADA DE DOCUMENTOS</div><h1>Importar documentos</h1><p>Adicione notas, faturas e boletos para iniciar a conferência.</p></div><span className="tag tag-demo"><Sparkles size={14} />Prévia</span></div>
+      <div className="page-heading"><div><div className="eyebrow">ENTRADA DE DOCUMENTOS</div><h1>Importar documentos</h1><p>Adicione notas, faturas e boletos para iniciar a conferência.</p></div><span className="tag tag-demo"><Sparkles size={14} />{demoMode ? 'Prévia' : 'Leitura controlada'}</span></div>
       <div className="import-layout">
         <div className={`upload-zone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files) }}>
           <div className="upload-illustration"><CloudUpload size={30} strokeWidth={1.6} /></div>
@@ -475,32 +752,33 @@ function ImportPage({ onToast, onParsedDrafts }: {
             event.currentTarget.value = ''
           }} />
           <div className="upload-formats"><span>PDF</span><span>XML</span><span>JPG</span><span>PNG</span><span>TIFF</span></div>
-          <small>XML é lido localmente. PDFs são verificados quanto à camada de texto; páginas escaneadas e imagens aguardam OCR.</small>
+          <small>{demoMode ? 'Prévia: XML lido no navegador; PDFs apenas avaliados quanto à camada de texto.' : 'XML é analisado localmente. PDFs e imagens são enviados ao armazenamento privado e ao LlamaParse após sua ação.'}</small>
         </div>
         <aside className="panel import-guide">
-          <div className="panel-kicker">COMO FUNCIONARÁ</div><h2>Do arquivo à conferência</h2>
+          <div className="panel-kicker">COMO FUNCIONA</div><h2>Do arquivo à conferência</h2>
           <ol className="step-list">
-            <li><span className="step-number">1</span><div><strong>Importação segura</strong><p>Arquivos só serão armazenados quando a conexão privada estiver configurada.</p></div></li>
-            <li><span className="step-number">2</span><div><strong>Leitura e organização</strong><p>XML é lido localmente; o PDF é analisado página a página para identificar texto pesquisável.</p></div></li>
-            <li><span className="step-number">3</span><div><strong>Revisão simples</strong><p>Você confere os campos e confirma quando estiverem corretos.</p></div></li>
+            <li><span className="step-number">1</span><div><strong>Importação privada</strong><p>O documento é guardado no Supabase Storage privado da empresa.</p></div></li>
+            <li><span className="step-number">2</span><div><strong>Leitura e organização</strong><p>XML é estruturado localmente; PDF e imagem passam por uma única análise LlamaParse, sem reenvio automático.</p></div></li>
+            <li><span className="step-number">3</span><div><strong>Revisão antes de salvar</strong><p>Confirme os campos e vínculos. Nenhuma obrigação é criada antes da confirmação.</p></div></li>
           </ol>
-          <div className="import-note"><ShieldCheck size={17} /><span>Nesta versão, os arquivos ficam no navegador; nenhum documento é enviado ao Supabase ou a um serviço de OCR.</span></div>
+          <div className="import-note"><ShieldCheck size={17} /><span>PDFs e imagens são processados pelo serviço externo LlamaParse. Faça o envio somente para documentos autorizados; a chave da API permanece no servidor.</span></div>
         </aside>
       </div>
       <section className="panel selected-files">
-        <div className="panel-header"><div><h2>Arquivos selecionados</h2><p>{files.length} arquivo{files.length === 1 ? '' : 's'} nesta sessão do navegador</p></div>{files.length > 0 && <button className="text-button muted" onClick={() => setFiles([])}>Limpar lista</button>}</div>
+        <div className="panel-header"><div><h2>Arquivos selecionados</h2><p>{files.length} arquivo{files.length === 1 ? '' : 's'} nesta sessão</p></div>{files.length > 0 && <button className="text-button muted" onClick={() => setFiles([])}>Limpar lista</button>}</div>
         {files.length === 0 ? <div className="empty-upload"><FileText size={22} /><span>Os arquivos selecionados aparecerão aqui antes da leitura.</span></div> : <div className="selected-file-list">{files.map((entry, index) => {
-          const label = entry.status === 'read' ? 'XML lido localmente · revisar'
+          const label = entry.status === 'read' ? (demoMode ? 'XML lido localmente · revisar' : 'Leitura pronta · revisar')
             : entry.status === 'pdf_text' ? 'Texto pesquisável · campos pendentes'
               : entry.status === 'pdf_mixed' ? 'Texto e scans · OCR pendente'
                 : entry.status === 'pdf_scan' ? 'Sem texto pesquisável · OCR pendente'
-                  : entry.status === 'ocr_pending' ? 'Imagem · OCR pendente'
-                    : entry.status === 'error' ? 'Falha na análise local' : 'Selecionado · não enviado'
+                  : entry.status === 'ocr_pending' ? (demoMode ? 'Imagem · OCR pendente' : 'Enviado · leitura em andamento')
+                    : entry.status === 'error' ? 'Falha na leitura · verificar'
+                      : 'Selecionado · aguardando envio'
           const tone = entry.status === 'read' ? 'paid' : entry.status === 'error' ? 'overdue' : 'neutral'
           const pdfDetail = entry.pdfSummary ? ` · ${entry.pdfSummary.pageCount} pág. · ${entry.pdfSummary.pagesWithText} com texto · ${entry.pdfSummary.pagesWithoutText} sem texto` : ''
           return <div className="selected-file" key={`${entry.file.name}-${index}`}><span className="file-icon"><FileText size={17} /></span><div><strong>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(2)} MB · {entry.file.type || 'tipo não informado'}{pdfDetail}</span></div><span className={`status-pill ${tone}`}>{label}</span><button className="icon-button" aria-label={`Remover ${entry.file.name}`} onClick={() => setFiles((current) => current.filter((_, i) => i !== index))}><X size={16} /></button></div>
         })}</div>}
-        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />XML e camada de texto do PDF são analisados localmente; OCR ainda não está ativo.</span><button className="button button-primary" onClick={processFiles} disabled={processing}>{processing ? 'Analisando arquivos…' : 'Analisar localmente'} <ArrowRight size={16} /></button></div>}
+        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Arquivos não enviados nesta prévia.' : 'Uma análise por arquivo; sem repetição automática.'}</span><button className="button button-primary" onClick={processFiles} disabled={processing}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : 'Enviar para leitura'} <ArrowRight size={16} /></button></div>}
       </section>
     </>
   )
@@ -528,9 +806,29 @@ function editableFieldsFor(item: ReviewDraft): ReviewedFieldValues {
   }
 }
 
-function ReviewPage({ items, onConfirm }: { items: ReviewDraft[]; onConfirm: (draft: ReviewDraft, fields: ReviewedFieldValues) => void }) {
+function sourcePageRoleLabel(role: string): string {
+  if (role === 'financial_title') return 'Título financeiro'
+  if (role === 'payment_slip') return 'Boleto'
+  if (role === 'continuation') return 'Continuação'
+  if (role === 'support') return 'Documento de apoio'
+  return 'Classificação pendente'
+}
+
+function sourceEvidenceLabel(kind: string | null): string {
+  const labels: Record<string, string> = {
+    document_number: 'número documental',
+    order_reference: 'referência de pedido',
+    service_period: 'período de serviço',
+    our_number: 'nosso número',
+    payment_line: 'linha digitável/código',
+  }
+  return labels[kind ?? ''] ?? 'sem evidência de vínculo'
+}
+
+function ReviewPage({ items, onConfirm, demoMode }: { items: ReviewDraft[]; onConfirm: (draft: ReviewDraft, fields: ReviewedFieldValues) => void | Promise<void>; demoMode: boolean }) {
   const [selected, setSelected] = useState(items[0]?.id ?? '')
   const [edits, setEdits] = useState<Record<string, ReviewedFieldValues>>({})
+  const [saving, setSaving] = useState(false)
   const activeItem = items.find((item) => item.id === selected) ?? items[0]
   const activeFields = activeItem ? edits[activeItem.id] ?? editableFieldsFor(activeItem) : null
   const updateField = (name: Exclude<keyof ReviewedFieldValues, 'installments'>, value: string) => {
@@ -578,7 +876,17 @@ function ReviewPage({ items, onConfirm }: { items: ReviewDraft[]; onConfirm: (dr
         <div className="panel review-queue"><div className="panel-header"><div><h2>Fila de revisão</h2><p>Escolha um documento para conferir</p></div><span className="small-count">{items.length}</span></div>
           {items.map((item) => <button key={item.id} className={`queue-item ${selected === item.id ? 'selected' : ''}`} onClick={() => setSelected(item.id)}><span className="file-icon"><FileText size={17} /></span><span className="queue-copy"><strong>{item.fileName}</strong><small>{item.kindLabel} · {item.issue}</small></span><ChevronDown size={15} /></button>)}
         </div>
-        <div className="panel review-detail"><div className="review-detail-header"><div><div className="panel-kicker">{activeItem.kindLabel.toUpperCase()} · {activeItem.documentNumber ?? 'NÚMERO NÃO IDENTIFICADO'}</div><h2>Confira os campos identificados</h2><p>Os campos continuam editáveis até a confirmação.</p></div><span className="confidence"><span className="confidence-ring">{activeItem.confidence === null ? 'XML' : `${Math.round(activeItem.confidence * 100)}%`}</span><small>{activeItem.source === 'xml' ? 'estrutura fiscal' : 'dado demonstrativo'}</small></span></div>
+        <div className="panel review-detail"><div className="review-detail-header"><div><div className="panel-kicker">{activeItem.kindLabel.toUpperCase()} · {activeItem.documentNumber ?? 'NÚMERO NÃO IDENTIFICADO'}</div><h2>Confira os campos identificados</h2><p>Os campos continuam editáveis até a confirmação.</p></div><span className="confidence"><span className="confidence-ring">{activeItem.source === 'xml' ? 'XML' : activeItem.confidence === null ? '—' : `${Math.round(activeItem.confidence * 100)}%`}</span><small>{activeItem.source === 'xml' ? 'XML estruturado' : activeItem.source === 'ocr' ? 'LlamaParse · revisar' : activeItem.source === 'manual' ? 'revisão manual' : 'dado demonstrativo'}</small></span></div>
+          {activeItem.sourceUrl && <a className="source-document-link" href={activeItem.sourceUrl} target="_blank" rel="noreferrer">Abrir documento original</a>}
+          {activeItem.sourcePages && activeItem.sourcePages.length > 0 && <div className="review-source-pages" aria-label="Páginas usadas na leitura">
+            <strong>Páginas consideradas na leitura</strong>
+            <div>{activeItem.sourcePages.map((page) => <span className={page.role === 'support' ? 'source-page support' : 'source-page'} key={page.pageNumber}>
+              <b>p. {page.pageNumber}</b> {sourcePageRoleLabel(page.role)}
+              {page.role === 'support' ? ' · não gera cobrança' : page.evidenceUnique
+                ? ` · indício por ${sourceEvidenceLabel(page.evidenceKind)}`
+                : page.role === 'payment_slip' ? ' · vínculo não confirmado; conferir' : ''}
+            </span>)}</div>
+          </div>}
           <div className="review-fields">
             {activeFields && <>
               <ReviewField label="Fornecedor" value={activeFields.supplier} type="text" onChange={(value) => updateField('supplier', value)} state={activeFields.supplier ? 'Conferir' : 'Não identificado'} missing={!activeFields.supplier} />
@@ -609,7 +917,11 @@ function ReviewPage({ items, onConfirm }: { items: ReviewDraft[]; onConfirm: (dr
             {sourceInstallmentTotalDiffers && <div className="review-warning installment-total-warning"><AlertCircle size={16} /><span>A soma das parcelas difere do total identificado no XML. Confira o documento antes de confirmar.</span></div>}
           </section>}
           <div className="review-warning"><AlertCircle size={17} /><span><strong>{activeItem.issue}.</strong> Confirme o documento de origem. Cada parcela precisa ter vencimento e valor válidos para incluir a obrigação.</span></div>
-          <div className="review-actions"><button className="button button-primary" disabled={!canConfirm} onClick={() => activeFields && onConfirm(activeItem, activeFields)}><Check size={16} />Confirmar e incluir na prévia</button></div>
+          <div className="review-actions"><button className="button button-primary" disabled={!canConfirm || saving} onClick={async () => {
+             if (!activeFields) return
+             setSaving(true)
+             try { await onConfirm(activeItem, activeFields) } finally { setSaving(false) }
+           }}><Check size={16} />{saving ? 'Salvando…' : demoMode ? 'Confirmar e incluir na prévia' : 'Confirmar obrigação'}</button></div>
         </div>
       </div>}
     </>
@@ -692,13 +1004,19 @@ function ReportsPage({ obligations, dueSoonDays, onToast }: { obligations: Oblig
   )
 }
 
-function SettingsPage({ dueSoonDays, onChange }: { dueSoonDays: number; onChange: (days: number) => void }) {
+function SettingsPage({ dueSoonDays, onChange, organizationName, roleLabel }: {
+  dueSoonDays: number
+  onChange: (days: number) => void | Promise<void>
+  organizationName: string
+  roleLabel: string
+}) {
+  const administrator = roleLabel === 'Administradora'
   return (
     <>
-      <div className="page-heading"><div><div className="eyebrow">PREFERÊNCIAS</div><h1>Administração</h1><p>Configure avisos e revise os dados da empresa.</p></div></div>
+      <div className="page-heading"><div><div className="eyebrow">PREFERÊNCIAS</div><h1>Administração</h1><p>Configure avisos e revise o ambiente da empresa.</p></div></div>
       <div className="settings-grid">
-        <section className="panel settings-card"><div className="settings-icon"><CalendarDays size={19} /></div><h2>Avisos de vencimento</h2><p>Escolha com quantos dias de antecedência o painel destaca um vencimento.</p><label className="form-field"><span>Alertar quando faltarem</span><select value={dueSoonDays} onChange={(event) => onChange(Number(event.target.value))}>{[3, 5, 7, 10, 15, 30].map((days) => <option key={days} value={days}>{days} dias</option>)}</select></label><div className="settings-helper"><CheckCircle2 size={15} />Essa regra atualiza os indicadores da prévia.</div></section>
-        <section className="panel settings-card"><div className="settings-icon mint"><ShieldCheck size={19} /></div><h2>Empresa e acesso</h2><p>Os perfis individuais e a identidade visual serão conectados ao ambiente Supabase.</p><div className="admin-row"><span>Perfil atual</span><strong>Administradora</strong></div><div className="admin-row"><span>Armazenamento</span><strong>Privado e protegido</strong></div><div className="settings-helper"><AlertCircle size={15} />Nenhuma conta ou documento real está conectado.</div></section>
+        <section className="panel settings-card"><div className="settings-icon"><CalendarDays size={19} /></div><h2>Avisos de vencimento</h2><p>Escolha com quantos dias de antecedência o painel destaca um vencimento.</p><label className="form-field"><span>Alertar quando faltarem</span><select value={dueSoonDays} disabled={!administrator} onChange={(event) => { void onChange(Number(event.target.value)) }}>{[3, 5, 7, 10, 15, 30].map((days) => <option key={days} value={days}>{days} dias</option>)}</select></label><div className="settings-helper"><CheckCircle2 size={15} />{administrator ? 'A preferência é salva para todos os usuários da empresa.' : 'Somente a administradora pode alterar esta preferência.'}</div></section>
+        <section className="panel settings-card"><div className="settings-icon mint"><ShieldCheck size={19} /></div><h2>Empresa e acesso</h2><div className="admin-row"><span>Empresa</span><strong>{organizationName}</strong></div><div className="admin-row"><span>Perfil atual</span><strong>{roleLabel}</strong></div><div className="admin-row"><span>Armazenamento</span><strong>Privado no Supabase</strong></div><div className="settings-helper"><AlertCircle size={15} />PDF e imagem são enviados ao LlamaParse somente quando a leitura é iniciada.</div></section>
       </div>
     </>
   )
