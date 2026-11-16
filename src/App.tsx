@@ -351,7 +351,7 @@ function App() {
     <div className="app-shell">
       <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
         <div className="brand-lockup">
-          <img className="brand-logo" src="/fibra-logo.svg" alt="FIBRA — engenharia de instalações" />
+          <img className="brand-logo" src="/fibra-logo.png" alt="FIBRA — engenharia de instalações" />
           <button className="icon-button sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Fechar menu"><X size={19} /></button>
         </div>
 
@@ -457,11 +457,11 @@ function App() {
 }
 
 function LoadingScreen({ message }: { message: string }) {
-  return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><img className="brand-logo" src="/fibra-logo.svg" alt="FIBRA — engenharia de instalações" /></div><p>{message}</p></section></main>
+  return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><img className="brand-logo" src="/fibra-logo.png" alt="FIBRA — engenharia de instalações" /></div><p>{message}</p></section></main>
 }
 
 function AccessScreen({ message, onSignOut }: { message: string; onSignOut: () => void }) {
-  return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><img className="brand-logo" src="/fibra-logo.svg" alt="FIBRA — engenharia de instalações" /></div><div className="auth-icon"><ShieldCheck size={21} /></div><h1>Acesso não liberado</h1><p>{message}</p><button className="button button-secondary auth-signout" onClick={onSignOut}>Sair</button></section></main>
+  return <main className="auth-shell"><section className="auth-card"><div className="auth-brand"><img className="brand-logo" src="/fibra-logo.png" alt="FIBRA — engenharia de instalações" /></div><div className="auth-icon"><ShieldCheck size={21} /></div><h1>Acesso não liberado</h1><p>{message}</p><button className="button button-secondary auth-signout" onClick={onSignOut}>Sair</button></section></main>
 }
 
 interface DashboardPageProps {
