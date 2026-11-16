@@ -75,6 +75,9 @@ function mapObligation(row: DbObligation): ObligationRecord {
   }
 }
 
+export const WORKSPACE_DOCUMENT_SELECT =
+  'id, original_name, storage_path, imported_at, status, extraction_data, document_pages!document_pages_document_id_organization_id_fkey(page_number, page_role, document_kind)'
+
 export async function loadWorkspace(userId: string): Promise<WorkspaceSnapshot | null> {
   const db = client()
   const membershipResult = await db.from('organization_members')
@@ -94,7 +97,7 @@ export async function loadWorkspace(userId: string): Promise<WorkspaceSnapshot |
       .neq('status', 'cancelled')
       .order('created_at', { ascending: false }),
     db.from('documents')
-      .select('id, original_name, storage_path, imported_at, status, extraction_data, document_pages(page_number, page_role, document_kind)')
+      .select(WORKSPACE_DOCUMENT_SELECT)
       .eq('organization_id', membership.organization_id)
       .gte('imported_at', new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString())
       .order('imported_at', { ascending: false }),
@@ -177,7 +180,7 @@ function manualCandidate(kind: string, sourcePages: StoredReviewCandidate['sourc
 async function existingDocument(organizationId: string, fingerprint: string) {
   const db = client()
   const result = await db.from('documents')
-    .select('id, original_name, storage_path, imported_at, status, extraction_data, document_pages(page_number, page_role, document_kind)')
+    .select(WORKSPACE_DOCUMENT_SELECT)
     .eq('organization_id', organizationId)
     .eq('sha256', fingerprint)
     .maybeSingle()
