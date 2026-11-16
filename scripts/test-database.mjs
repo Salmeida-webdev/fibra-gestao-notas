@@ -5,10 +5,9 @@ const organizationA = '00000000-0000-4000-8000-000000000001'
 const organizationB = '00000000-0000-4000-8000-000000000002'
 const userA = '10000000-0000-4000-8000-000000000001'
 const userB = '10000000-0000-4000-8000-000000000002'
-const supplierA = '20000000-0000-4000-8000-000000000001'
-const supplierB = '20000000-0000-4000-8000-000000000002'
-const obligationA = '30000000-0000-4000-8000-000000000001'
 const obligationB = '30000000-0000-4000-8000-000000000002'
+const documentA = '40000000-0000-4000-8000-000000000001'
+const documentSupport = '40000000-0000-4000-8000-000000000002'
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -28,10 +27,16 @@ try {
   await database.exec(`
     create role authenticated;
     create role anon;
+    create role service_role;
     create schema auth;
     create table auth.users (id uuid primary key);
     create function auth.uid() returns uuid language sql stable
       as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+    grant usage on schema auth to authenticated;
+    grant execute on function auth.uid() to authenticated;
+    grant usage on schema public to authenticated;
+    grant select, insert, update, delete on all tables in schema public to authenticated;
+    grant usage, select on all sequences in schema public to authenticated;
     create schema storage;
     create table storage.buckets (
       id text primary key,
@@ -50,36 +55,105 @@ try {
     grant select, insert, update, delete on storage.objects to authenticated;
   `)
 
-  const migration = await readFile(new URL('../supabase/migrations/202611150001_initial_schema.sql', import.meta.url), 'utf8')
-  await database.exec(migration)
+  for (const file of [
+    '20261116122740_initial_schema.sql',
+    '20261116124132_private_rls_helpers.sql',
+    '20261116190000_live_workflow.sql',
+  ]) {
+    const migration = await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8')
+    await database.exec(migration)
+  }
+
+  await database.exec(`
+    grant usage on schema public to authenticated;
+    grant select, insert, update, delete on all tables in schema public to authenticated;
+    grant usage, select on all sequences in schema public to authenticated;
+  `)
 
   await database.exec(`
     insert into auth.users (id) values ('${userA}'), ('${userB}');
-    insert into public.organizations (id, name) values ('${organizationA}', 'Org de Teste A'), ('${organizationB}', 'Org de Teste B');
+    insert into public.organizations (id, name) values ('${organizationA}', 'Organização Sintética A'), ('${organizationB}', 'Organização Sintética B');
     insert into public.organization_members (organization_id, user_id, role)
       values ('${organizationA}', '${userA}', 'administrator'), ('${organizationB}', '${userB}', 'administrator');
-    insert into public.suppliers (id, organization_id, display_name)
-      values ('${supplierA}', '${organizationA}', 'Fornecedor Sintético A'), ('${supplierB}', '${organizationB}', 'Fornecedor Sintético B');
-    insert into public.obligations (id, organization_id, supplier_id, supplier_name, document_kind, total_cents, created_by)
-      values
-        ('${obligationA}', '${organizationA}', '${supplierA}', 'Fornecedor Sintético A', 'invoice', 10000, '${userA}'),
-        ('${obligationB}', '${organizationB}', '${supplierB}', 'Fornecedor Sintético B', 'invoice', 10000, '${userB}');
+    insert into public.obligations (id, organization_id, supplier_name, document_kind, total_cents, created_by)
+      values ('${obligationB}', '${organizationB}', 'Fornecedor Sintético B', 'invoice', 10000, '${userB}');
+    insert into public.documents (
+      id, organization_id, uploaded_by, original_name, storage_path, sha256, mime_type,
+      size_bytes, status, extraction_data
+    ) values
+      ('${documentA}', '${organizationA}', '${userA}', 'documento-sintetico.pdf', '${organizationA}/${documentA}/documento-sintetico.pdf',
+       repeat('a', 64), 'application/pdf', 100, 'review_required',
+       '{"schema_version":1,"source":"ocr","candidates":[{"document_kind":"invoice","supplier":"Fornecedor Sintético A","document_number":"DOC-SINT-1","order_number":null,"issue_date":"2026-11-01","total_cents":10000,"warnings":[],"source_pages":[{"page_number":1,"role":"financial_title","relation_kind":"title","evidence_kind":null,"evidence_unique":false}],"installments":[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}],"status":"review_required"}]}'::jsonb),
+      ('${documentSupport}', '${organizationA}', '${userA}', 'apoio-sintetico.pdf', '${organizationA}/${documentSupport}/apoio-sintetico.pdf',
+       repeat('b', 64), 'application/pdf', 100, 'review_required',
+       '{"schema_version":1,"source":"ocr","candidates":[{"document_kind":"invoice","supplier":"Fornecedor Sintético A","document_number":null,"order_number":null,"issue_date":null,"total_cents":10000,"warnings":[],"source_pages":[{"page_number":1,"role":"support","relation_kind":"support","evidence_kind":null,"evidence_unique":false}],"installments":[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}],"status":"review_required"}]}'::jsonb);
+    insert into public.document_pages (
+      organization_id, document_id, page_number, page_role, document_kind, classification_state
+    ) values
+      ('${organizationA}', '${documentA}', 1, 'financial_title', 'invoice', 'proposed'),
+      ('${organizationA}', '${documentSupport}', 1, 'support', 'invoice', 'proposed');
   `)
 
   await database.exec(`set role authenticated; set request.jwt.claim.sub = '${userA}';`)
-  const visibleSuppliers = await database.query('select id from public.suppliers')
-  assert(visibleSuppliers.rows.length === 1 && visibleSuppliers.rows[0].id === supplierA, 'RLS must return only the signed-in organization rows')
+  const visibleOrganizations = await database.query('select id from public.organizations')
+  assert(visibleOrganizations.rows.length === 1 && visibleOrganizations.rows[0].id === organizationA, 'RLS must restrict organizations to the signed-in membership')
 
   await expectRejected(
     () => database.exec(`insert into public.suppliers (organization_id, display_name) values ('${organizationB}', 'Fornecedor Sintético C')`),
     'RLS must reject a write into another organization',
   )
   await expectRejected(
-    () => database.exec(`insert into storage.objects (bucket_id, name) values ('financial-documents', '${organizationB}/doc.pdf')`),
+    () => database.exec(`insert into storage.objects (bucket_id, name) values ('financial-documents', '${organizationB}/documento.pdf')`),
     'Storage RLS must reject another organization path',
   )
+  await database.exec(`insert into storage.objects (bucket_id, name) values ('financial-documents', '${organizationA}/documento.pdf')`)
 
-  await database.exec(`insert into storage.objects (bucket_id, name) values ('financial-documents', '${organizationA}/doc.pdf')`)
+  const confirmation = await database.query(`
+    select public.confirm_document_candidate(
+      '${organizationA}', '${documentA}', 0, 'Fornecedor Sintético A', 'invoice',
+      'DOC-SINT-1', null, '2026-11-01', '[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}]'::jsonb
+    ) as id
+  `)
+  const confirmedId = confirmation.rows[0].id
+  const saved = await database.query(`
+    select obligation.status as status, obligation.total_cents::int as total_cents,
+           count(installment.id)::int as installment_count,
+           count(link.id)::int as linked_page_count
+      from public.obligations as obligation
+      join public.installments as installment on installment.obligation_id = obligation.id
+      left join public.document_links as link on link.obligation_id = obligation.id
+     where obligation.id = '${confirmedId}'
+     group by obligation.id
+  `)
+  assert(saved.rows[0].status === 'confirmed' && saved.rows[0].total_cents === 10000, 'Review confirmation must atomically save a confirmed obligation')
+  assert(saved.rows[0].installment_count === 1 && saved.rows[0].linked_page_count === 1, 'Review confirmation must save installments and the source page')
+  const updatedDocument = await database.query(`select status from public.documents where id = '${documentA}'`)
+  assert(updatedDocument.rows[0].status === 'confirmed', 'Confirmed candidate must update the document state')
+  const installment = await database.query(`select id from public.installments where obligation_id = '${confirmedId}'`)
+  await database.query(`update public.installments set status = 'paid', paid_at = '2026-11-16', updated_by = '${userA}' where id = '${installment.rows[0].id}'`)
+  const paymentAudit = await database.query(`select count(*)::int as count from public.audit_events where entity_type = 'installment' and action = 'payment_marked' and entity_id = '${installment.rows[0].id}'`)
+  assert(paymentAudit.rows[0].count === 1, 'Marking an installment as paid must create one private audit record')
+
+  await expectRejected(
+    () => database.query(`
+      select public.confirm_document_candidate(
+        '${organizationA}', '${documentSupport}', 0, 'Fornecedor Sintético A', 'invoice',
+        null, null, null, '[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}]'::jsonb
+      )
+    `),
+    'A support-only candidate must never become a payable obligation',
+  )
+  const obligationCount = await database.query(`select count(*)::int as count from public.obligations where organization_id = '${organizationA}'`)
+  assert(obligationCount.rows[0].count === 1, 'Rejected support confirmation must not create an obligation')
+
+  await database.query(`select public.save_due_soon_days('${organizationA}', 15)`)
+  const savedSettings = await database.query(`select due_soon_days from public.organization_settings where organization_id = '${organizationA}'`)
+  assert(savedSettings.rows[0].due_soon_days === 15, 'Administrator must be able to save the alert window')
+  await expectRejected(
+    () => database.query(`select public.save_due_soon_days('${organizationA}', 91)`),
+    'The alert window must reject values outside the allowed range',
+  )
+
   await database.exec('reset role; reset request.jwt.claim.sub;')
   await expectRejected(
     () => database.exec(`insert into public.installments (organization_id, obligation_id, amount_cents) values ('${organizationA}', '${obligationB}', 10000)`),
@@ -87,9 +161,9 @@ try {
   )
 
   const tableCount = await database.query(`select count(*)::int as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`)
-  console.log(`DATABASE_MIGRATION_OK; public_tables=${tableCount.rows[0].count}; rls_isolation=passed; storage_isolation=passed; cross_org_fk=passed`)
+  console.log(`DATABASE_WORKFLOW_OK; public_tables=${tableCount.rows[0].count}; org_rls=passed; storage_rls=passed; review_confirmation=passed; payment_audit=passed; support_guard=passed; settings=passed; cross_org_fk=passed`)
 } catch (error) {
-  console.error(`DATABASE_MIGRATION_FAILED; ${String(error).split('\n')[0]}`)
+  console.error(`DATABASE_WORKFLOW_FAILED; ${String(error).split('\n')[0]}`)
   process.exitCode = 1
 } finally {
   await database.close()

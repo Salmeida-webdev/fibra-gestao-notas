@@ -115,7 +115,17 @@ export interface ReviewDraft {
   amountCents: number | null
   confidence: number | null
   warnings: string[]
-  source: 'xml' | 'demo'
+  source: 'xml' | 'pdf_text' | 'ocr' | 'manual' | 'demo'
+  documentId?: string
+  candidateIndex?: number
+  sourceUrl?: string | null
+  sourcePages?: Array<{
+    pageNumber: number
+    role: string
+    relationKind: string
+    evidenceKind: string | null
+    evidenceUnique: boolean
+  }>
   installments: Array<{
     installmentNumber: string | null
     dueDate: string | null

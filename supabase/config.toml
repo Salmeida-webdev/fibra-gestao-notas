@@ -11,7 +11,9 @@ major_version = 17
 
 [auth]
 enabled = true
-site_url = "http://localhost:5173"
-additional_redirect_urls = ["http://127.0.0.1:5173"]
+site_url = "https://fibraengenharia.netlify.app"
+additional_redirect_urls = ["http://localhost:5173", "http://127.0.0.1:5173"]
 enable_signup = false
 
+[functions.process-document]
+verify_jwt = true
