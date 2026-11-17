@@ -1061,7 +1061,7 @@ function ReviewPage({ items, confirmedCount, onConfirm, onOpenReports, onRefresh
               {sourceInstallmentTotalDiffers && <div className="review-warning installment-total-warning"><AlertCircle size={16} /><span>A soma dos vencimentos difere do total identificado no XML. Confira o documento antes de confirmar.</span></div>}
             </section>}
             {canConfirm
-              ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, confira o fornecedor, o vencimento e {activeFields.installments.length === 1 ? 'o valor total do documento' : 'o valor de cada vencimento'}.</span></div>
+              ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, confira o fornecedor, o vencimento e {activeInstallmentCount === 1 ? 'o valor total do documento' : 'o valor de cada vencimento'}.</span></div>
               : <div className="review-warning" role="alert"><AlertCircle size={17} /><span><strong>Para confirmar, complete:</strong> {confirmationBlockers.join(', ')}. Pedido, número do documento e data de emissão podem ficar em branco.</span></div>}
             <div className="review-actions"><button className="button button-primary" disabled={!canConfirm || saving} onClick={async () => {
               if (!activeFields) return
