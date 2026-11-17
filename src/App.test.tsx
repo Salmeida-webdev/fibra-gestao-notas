@@ -112,4 +112,25 @@ describe('FIBRA dashboard preview', () => {
     expect((await screen.findByRole('status')).textContent).toMatch(/1 página com texto selecionável e 0 sem texto pesquisável/i)
     expect(screen.getByText('Texto pesquisável · campos pendentes')).toBeDefined()
   })
+  it('keeps the order number optional and offers a direct path to Excel after confirmation', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+    await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    const xmlWithoutOrder = syntheticXml.replace('<xPed>PED-SINT-20</xPed>', '')
+    await user.upload(fileInput, syntheticFile('sem-pedido-sintetico.xml', 'text/xml', xmlWithoutOrder))
+    await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
+    await user.click(await screen.findByRole('button', { name: /sem-pedido-sintetico.xml/i }))
+
+    const orderInput = screen.getByLabelText('Número do pedido')
+    expect((orderInput as HTMLInputElement).value).toBe('')
+    expect(orderInput.closest('label')?.className).toContain('field-optional')
+    expect((screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }) as HTMLButtonElement).disabled).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
+    expect(await screen.findByText('Obrigação confirmada')).toBeDefined()
+    await user.click(screen.getByRole('button', { name: 'Exportar para Excel' }))
+    expect(await screen.findByRole('heading', { name: 'Relatórios e Excel' })).toBeDefined()
+  })
+
 })
