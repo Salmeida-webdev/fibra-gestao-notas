@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from '@supabase/supabase-js'
 import AuthScreen, { PasswordSetupScreen } from './AuthScreen'
+import { ReviewDocumentPreview } from './ReviewDocumentPreview'
 import { supabase } from './lib/supabase'
 import { confirmReview as saveConfirmedReview, loadWorkspace, persistXmlImport, saveDueSoonDays, setInstallmentPaid, uploadAndProcessDocument, type WorkspaceSnapshot } from './lib/workspace-repository'
 import {
@@ -186,21 +187,23 @@ function App() {
     return () => { active = false }
   }, [workspaceUserId])
 
-  const refreshWorkspace = async () => {
-    if (demoMode || !user) return
+  const refreshWorkspace = async (silent = false): Promise<WorkspaceSnapshot | null> => {
+    if (demoMode || !user) return null
     try {
       const snapshot = await loadWorkspace(user.id)
       if (!snapshot) {
         setWorkspaceState('missing')
-        return
+        return null
       }
       setWorkspace(snapshot)
       setObligations(snapshot.obligations)
       setReviews(snapshot.reviews)
       setDueSoonDays(snapshot.dueSoonDays)
       setWorkspaceState('ready')
+      return snapshot
     } catch {
-      showToast('Não foi possível atualizar os dados agora. Tente novamente.')
+      if (!silent) showToast('Não foi possível atualizar os dados agora. Tente novamente.')
+      return null
     }
   }
 
@@ -255,22 +258,25 @@ function App() {
     }
   }
 
-  const confirmReview = async (draft: ReviewDraft, fields: ReviewedFieldValues) => {
+  const confirmReview = async (draft: ReviewDraft, fields: ReviewedFieldValues): Promise<boolean> => {
     const obligation = obligationFromReview(fields, {
       id: `session-${Date.now()}`,
       createdAt: new Date().toISOString(),
     })
     if (!obligation) {
       showToast('Preencha fornecedor, vencimento válido e valor antes de confirmar.')
-      return
+      return false
     }
     if (demoMode) {
       setObligations((current) => [obligation, ...current])
       setReviews((current) => current.filter((item) => item.id !== draft.id))
       showToast('Obrigação adicionada à prévia desta sessão.')
-      return
+      return true
     }
-    if (!user || !workspace) return
+    if (!user || !workspace) {
+      showToast('Sua sessão expirou. Entre novamente antes de confirmar.')
+      return false
+    }
     try {
       await saveConfirmedReview({
         organizationId: workspace.organization.id,
@@ -278,10 +284,18 @@ function App() {
         draft,
         fields,
       })
-      await refreshWorkspace()
+      await refreshWorkspace(true)
       showToast('Obrigação confirmada e salva.')
+      return true
     } catch {
-      showToast('Não foi possível salvar. Confira os campos e sua conexão.')
+      const refreshed = await refreshWorkspace(true)
+      const candidateStillPending = refreshed?.reviews.some((item) => item.id === draft.id)
+      if (refreshed && !candidateStillPending) {
+        showToast('A revisão foi resolvida no servidor. Confira em Obrigações antes de repetir.')
+        return true
+      }
+      showToast('Não foi possível confirmar o resultado. Atualize a fila antes de tentar novamente.')
+      return false
     }
   }
 
@@ -435,7 +449,14 @@ function App() {
               canWrite,
             } : null}
           />}
-          {page === 'review' && <ReviewPage items={reviews} onConfirm={confirmReview} demoMode={demoMode} />}
+          {page === 'review' && <ReviewPage
+            items={reviews}
+            onConfirm={confirmReview}
+            onOpenReports={() => openPage('reports')}
+            onOpenObligations={() => openPage('obligations')}
+            onRefresh={() => refreshWorkspace()}
+            demoMode={demoMode}
+          />}
           {(page === 'obligations' || page === 'payments') && (
             <ObligationsPage
               title={page === 'payments' ? 'Pagamentos' : 'Obrigações'}
@@ -482,7 +503,7 @@ function DashboardPage({ metrics, obligations, reviews, dueSoonDays, onNavigate,
     { label: 'Vencidas', value: metrics.overdueCount, detail: formatMoney(metrics.overdueCents), icon: AlertCircle, tone: 'red', filter: 'overdue' as FilterMode },
     { label: 'Vencem em breve', value: metrics.dueSoonCount, detail: formatMoney(metrics.dueSoonCents), icon: CalendarDays, tone: 'amber', filter: 'soon' as FilterMode },
     { label: 'Aguardando revisão', value: metrics.awaitingReviewCount, detail: 'documentos para conferir', icon: ClipboardCheck, tone: 'purple', filter: 'all' as FilterMode },
-    { label: 'Recebidas neste mês', value: metrics.receivedThisMonthCount, detail: 'notas e títulos registrados', icon: FileCheck2, tone: 'green', filter: 'all' as FilterMode },
+    { label: 'Importadas neste mês', value: metrics.receivedThisMonthCount, detail: 'pela data de envio ao sistema', icon: FileCheck2, tone: 'green', filter: 'all' as FilterMode },
   ]
   const monthlyFlow = Array.from({ length: 4 }, (_, index) => {
     const monthsBack = 3 - index
@@ -528,11 +549,11 @@ function DashboardPage({ metrics, obligations, reviews, dueSoonDays, onNavigate,
       <section className="dashboard-grid">
         <div className="panel flow-panel">
           <div className="panel-header">
-            <div><div className="panel-kicker">ACOMPANHAMENTO</div><h2>Fluxo de documentos</h2><p>Notas registradas ao longo dos últimos meses</p></div>
+            <div><div className="panel-kicker">ACOMPANHAMENTO</div><h2>Fluxo de documentos</h2><p>Contagem pela data de importação, não pela emissão da nota.</p></div>
             <button className="select-button">Últimos 4 meses <ChevronDown size={15} /></button>
           </div>
-          <div className="chart-legend"><span><i className="legend-dot legend-primary" />Notas recebidas</span><span><i className="legend-dot legend-muted" />Média mensal</span></div>
-          <div className="bar-chart" role="img" aria-label="Quantidade real de documentos recebidos por mês">
+          <div className="chart-legend"><span><i className="legend-dot legend-primary" />Documentos importados</span><span><i className="legend-dot legend-muted" />Média mensal</span></div>
+          <div className="bar-chart" role="img" aria-label="Quantidade real de documentos importados por mês">
             {monthlyFlow.map((item) => (
               <div className="bar-column" key={item.key}>
                 <span className="bar-value">{item.value}</span><div className="bar-track"><div className={`bar-fill ${item.current ? 'bar-current' : ''}`} style={{ height: `${Math.max(5, item.value / chartMax * 100)}%` }} /></div><span className="bar-month">{item.month}</span>
@@ -824,23 +845,34 @@ function sourceEvidenceLabel(kind: string | null): string {
   return labels[kind ?? ''] ?? 'sem evidência de vínculo'
 }
 
-function ReviewPage({ items, onConfirm, demoMode }: { items: ReviewDraft[]; onConfirm: (draft: ReviewDraft, fields: ReviewedFieldValues) => void | Promise<void>; demoMode: boolean }) {
+function ReviewPage({ items, onConfirm, onOpenReports, onOpenObligations, onRefresh, demoMode }: {
+  items: ReviewDraft[]
+  onConfirm: (draft: ReviewDraft, fields: ReviewedFieldValues) => boolean | Promise<boolean>
+  onOpenReports: () => void
+  onOpenObligations: () => void
+  onRefresh: () => void | Promise<unknown>
+  demoMode: boolean
+}) {
   const [selected, setSelected] = useState(items[0]?.id ?? '')
   const [edits, setEdits] = useState<Record<string, ReviewedFieldValues>>({})
   const [saving, setSaving] = useState(false)
+  const [confirmationFeedback, setConfirmationFeedback] = useState<'success' | 'error' | null>(null)
   const activeItem = items.find((item) => item.id === selected) ?? items[0]
   const activeFields = activeItem ? edits[activeItem.id] ?? editableFieldsFor(activeItem) : null
   const updateField = (name: Exclude<keyof ReviewedFieldValues, 'installments'>, value: string) => {
     if (!activeItem || !activeFields) return
+    setConfirmationFeedback(null)
     setEdits((current) => ({ ...current, [activeItem.id]: { ...activeFields, [name]: value } }))
   }
   const updateInstallment = (index: number, name: keyof ReviewedInstallmentValues, value: string) => {
     if (!activeItem || !activeFields) return
+    setConfirmationFeedback(null)
     const installments = activeFields.installments.map((item, itemIndex) => itemIndex === index ? { ...item, [name]: value } : item)
     setEdits((current) => ({ ...current, [activeItem.id]: { ...activeFields, installments } }))
   }
   const addInstallment = () => {
     if (!activeItem || !activeFields) return
+    setConfirmationFeedback(null)
     const nextNumber = String(activeFields.installments.length + 1).padStart(2, '0')
     setEdits((current) => ({
       ...current,
@@ -852,6 +884,7 @@ function ReviewPage({ items, onConfirm, demoMode }: { items: ReviewDraft[]; onCo
   }
   const removeInstallment = (index: number) => {
     if (!activeItem || !activeFields || activeFields.installments.length < 2) return
+    setConfirmationFeedback(null)
     setEdits((current) => ({
       ...current,
       [activeItem.id]: {
@@ -861,6 +894,21 @@ function ReviewPage({ items, onConfirm, demoMode }: { items: ReviewDraft[]; onCo
     }))
   }
   const canConfirm = Boolean(activeFields && isReviewConfirmable(activeFields))
+  const confirmationBlockers = activeFields ? [
+    ...(!activeFields.supplier.trim() ? ['fornecedor'] : []),
+    ...(activeFields.installments.length === 0 ? ['ao menos uma parcela'] : []),
+    ...activeFields.installments.flatMap((installment, index) => {
+      const label = index + 1
+      const date = installment.dueDate
+      const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T00:00:00Z`) : null
+      const dateIsValid = Boolean(parsedDate && !Number.isNaN(parsedDate.valueOf()) && parsedDate.toISOString().slice(0, 10) === date)
+      return [
+        ...(!dateIsValid ? [`vencimento da parcela ${label}`] : []),
+        ...(parseEditableAmount(installment.amount) === null ? [`valor da parcela ${label}`] : []),
+      ]
+    }),
+  ] : []
+  if (activeFields && !canConfirm && confirmationBlockers.length === 0) confirmationBlockers.push('identificações de parcela diferentes')
   const parsedTotal = activeFields?.installments.reduce((sum, item) => sum + (parseEditableAmount(item.amount) ?? 0), 0) ?? 0
   const sourceInstallmentTotalDiffers = Boolean(
     activeItem?.installments.length
@@ -868,76 +916,130 @@ function ReviewPage({ items, onConfirm, demoMode }: { items: ReviewDraft[]; onCo
     && activeFields?.installments.every((item) => parseEditableAmount(item.amount) !== null)
     && parsedTotal !== activeItem.amountCents,
   )
+  const sourceBadge = activeItem
+    ? activeItem.source === 'xml' ? 'XML'
+      : activeItem.source === 'ocr' && activeItem.confidence !== null ? `${Math.round(activeItem.confidence * 100)}%`
+        : activeItem.source === 'ocr' ? 'OCR'
+          : activeItem.source === 'manual' ? 'Manual' : 'Demo'
+    : ''
+  const sourceDescription = activeItem
+    ? activeItem.source === 'xml' ? 'XML estruturado · confira os campos'
+      : activeItem.source === 'ocr' ? 'LlamaParse · confira os campos'
+        : activeItem.source === 'manual' ? 'Revisão manual'
+          : 'Dados demonstrativos'
+    : ''
   return (
     <>
-      <div className="page-heading"><div><div className="eyebrow">CONFERÊNCIA HUMANA</div><h1>Revisar leitura</h1><p>Os dados extraídos serão propostas até você confirmar.</p></div><span className="tag tag-review"><ClipboardCheck size={14} />{items.length} aguardando</span></div>
-      {items.length === 0 || !activeItem ? <div className="panel empty-review"><CheckCircle2 size={28} /><h2>Fila conferida</h2><p>Não há documentos aguardando revisão nesta prévia.</p></div> : <div className="review-workspace">
-        <div className="panel review-queue"><div className="panel-header"><div><h2>Fila de revisão</h2><p>Escolha um documento para conferir</p></div><span className="small-count">{items.length}</span></div>
-          {items.map((item) => <button key={item.id} className={`queue-item ${selected === item.id ? 'selected' : ''}`} onClick={() => setSelected(item.id)}><span className="file-icon"><FileText size={17} /></span><span className="queue-copy"><strong>{item.fileName}</strong><small>{item.kindLabel} · {item.issue}</small></span><ChevronDown size={15} /></button>)}
+      <div className="page-heading"><div><div className="eyebrow">CONFERÊNCIA HUMANA</div><h1>Revisar leitura</h1><p>A leitura é uma sugestão até você confirmar.</p></div><span className="tag tag-review"><ClipboardCheck size={14} />{items.length} aguardando</span></div>
+      {confirmationFeedback && <div className={`review-result-banner ${confirmationFeedback}`} role={confirmationFeedback === 'error' ? 'alert' : 'status'}>
+        <div>
+          <strong>{confirmationFeedback === 'success' ? 'Obrigação confirmada' : 'Confirmação não verificada'}</strong>
+          <span>{confirmationFeedback === 'success'
+            ? demoMode ? 'Registrada na prévia desta sessão. Você pode consultar as obrigações ou abrir o Excel.' : 'Salva no painel. Você pode consultar as obrigações ou abrir o Excel.'
+            : 'Atualize a fila antes de tentar novamente. Se o servidor já concluiu, o item sairá da revisão sem criar uma segunda obrigação.'}</span>
         </div>
-        <div className="panel review-detail"><div className="review-detail-header"><div><div className="panel-kicker">{activeItem.kindLabel.toUpperCase()} · {activeItem.documentNumber ?? 'NÚMERO NÃO IDENTIFICADO'}</div><h2>Confira os campos identificados</h2><p>Os campos continuam editáveis até a confirmação.</p></div><span className="confidence"><span className="confidence-ring">{activeItem.source === 'xml' ? 'XML' : activeItem.confidence === null ? '—' : `${Math.round(activeItem.confidence * 100)}%`}</span><small>{activeItem.source === 'xml' ? 'XML estruturado' : activeItem.source === 'ocr' ? 'LlamaParse · revisar' : activeItem.source === 'manual' ? 'revisão manual' : 'dado demonstrativo'}</small></span></div>
-          {activeItem.sourceUrl && <a className="source-document-link" href={activeItem.sourceUrl} target="_blank" rel="noreferrer">Abrir documento original</a>}
-          {activeItem.sourcePages && activeItem.sourcePages.length > 0 && <div className="review-source-pages" aria-label="Páginas usadas na leitura">
-            <strong>Páginas consideradas na leitura</strong>
-            <div>{activeItem.sourcePages.map((page) => <span className={page.role === 'support' ? 'source-page support' : 'source-page'} key={page.pageNumber}>
-              <b>p. {page.pageNumber}</b> {sourcePageRoleLabel(page.role)}
-              {page.role === 'support' ? ' · não gera cobrança' : page.evidenceUnique
-                ? ` · indício por ${sourceEvidenceLabel(page.evidenceKind)}`
-                : page.role === 'payment_slip' ? ' · vínculo não confirmado; conferir' : ''}
-            </span>)}</div>
-          </div>}
-          <div className="review-fields">
-            {activeFields && <>
-              <ReviewField label="Fornecedor" value={activeFields.supplier} type="text" onChange={(value) => updateField('supplier', value)} state={activeFields.supplier ? 'Conferir' : 'Não identificado'} missing={!activeFields.supplier} />
-              <ReviewField label="Número do pedido" value={activeFields.orderNumber} type="text" onChange={(value) => updateField('orderNumber', value)} state={activeFields.orderNumber ? 'Conferir' : 'Opcional / não identificado'} missing={!activeFields.orderNumber} />
-              <ReviewField label="Número do documento" value={activeFields.documentNumber} type="text" onChange={(value) => updateField('documentNumber', value)} state={activeFields.documentNumber ? 'Conferir' : 'Opcional / não identificado'} missing={!activeFields.documentNumber} />
-              <ReviewField label="Data de emissão" value={activeFields.issueDate} type="date" onChange={(value) => updateField('issueDate', value)} state={activeFields.issueDate ? 'Conferir' : 'Não identificada'} missing={!activeFields.issueDate} />
-            </>}
-          </div>
-          {activeFields && <section className="review-installments" aria-labelledby="review-installments-title">
-            <div className="review-installments-heading">
-              <div><h3 id="review-installments-title">Vencimentos e parcelas</h3><p>Confira cada vencimento e valor antes de confirmar.</p></div>
-              <button className="button button-secondary button-small" type="button" onClick={addInstallment}><Plus size={14} />Adicionar parcela</button>
-            </div>
-            <div className="review-installment-list">
-              {activeFields.installments.map((installment, index) => {
-                const rowLabel = `Parcela ${index + 1}`
-                const amountValid = parseEditableAmount(installment.amount) !== null
-                return <fieldset className="review-installment" key={`${activeItem.id}-installment-${index}`}>
-                  <legend>{rowLabel} de {activeFields.installments.length}</legend>
-                  <ReviewField label={`${rowLabel} — Identificação`} value={installment.installmentNumber} type="text" onChange={(value) => updateInstallment(index, 'installmentNumber', value)} state="Conferir no documento" />
-                  <ReviewField label={`${rowLabel} — Vencimento`} value={installment.dueDate} type="date" onChange={(value) => updateInstallment(index, 'dueDate', value)} state={installment.dueDate ? 'Conferir' : 'Necessário'} missing={!installment.dueDate} />
-                  <ReviewField label={`${rowLabel} — Valor`} value={installment.amount} type="text" inputMode="decimal" placeholder="0,00" onChange={(value) => updateInstallment(index, 'amount', value)} state={amountValid ? 'Conferir' : 'Necessário'} missing={!amountValid} />
-                  <button className="icon-button installment-remove" type="button" onClick={() => removeInstallment(index)} disabled={activeFields.installments.length < 2} aria-label={`Remover ${rowLabel.toLocaleLowerCase('pt-BR')}`}><Trash2 size={15} /></button>
-                </fieldset>
-              })}
-            </div>
-            <div className="review-installments-total"><span>Total das parcelas · {activeFields.installments.length}</span><strong>{formatMoney(parsedTotal)}</strong></div>
-            {sourceInstallmentTotalDiffers && <div className="review-warning installment-total-warning"><AlertCircle size={16} /><span>A soma das parcelas difere do total identificado no XML. Confira o documento antes de confirmar.</span></div>}
-          </section>}
-          <div className="review-warning"><AlertCircle size={17} /><span><strong>{activeItem.issue}.</strong> Confirme o documento de origem. Cada parcela precisa ter vencimento e valor válidos para incluir a obrigação.</span></div>
-          <div className="review-actions"><button className="button button-primary" disabled={!canConfirm || saving} onClick={async () => {
-             if (!activeFields) return
-             setSaving(true)
-             try { await onConfirm(activeItem, activeFields) } finally { setSaving(false) }
-           }}><Check size={16} />{saving ? 'Salvando…' : demoMode ? 'Confirmar e incluir na prévia' : 'Confirmar obrigação'}</button></div>
+        <div className="review-result-actions">
+          {confirmationFeedback === 'success' ? <>
+            <button className="button button-secondary button-small" type="button" onClick={onOpenObligations}>Ver obrigações</button>
+            <button className="button button-primary button-small" type="button" onClick={onOpenReports}>Exportar para Excel</button>
+          </> : <button className="button button-secondary button-small" type="button" onClick={async () => {
+            await onRefresh()
+            setConfirmationFeedback(null)
+          }}>Atualizar fila</button>}
         </div>
       </div>}
+      {items.length === 0 || !activeItem
+        ? <div className="panel empty-review"><CheckCircle2 size={28} /><h2>Fila conferida</h2><p>Não há documentos aguardando revisão nesta prévia.</p></div>
+        : <div className="review-workspace">
+          <div className="panel review-queue">
+            <div className="panel-header"><div><h2>Fila de revisão</h2><p>Escolha um documento para conferir</p></div><span className="small-count">{items.length}</span></div>
+            {items.map((item) => <button key={item.id} className={`queue-item ${selected === item.id ? 'selected' : ''}`} onClick={() => {
+              setSelected(item.id)
+              setConfirmationFeedback(null)
+            }}><span className="file-icon"><FileText size={17} /></span><span className="queue-copy"><strong>{item.fileName}</strong><small>{item.kindLabel} · {item.issue}</small></span><ChevronDown size={15} /></button>)}
+          </div>
+          <div className="panel review-detail">
+            <div className="review-detail-header">
+              <div><div className="panel-kicker">{activeItem.kindLabel.toUpperCase()} · {activeItem.documentNumber ?? 'NÚMERO NÃO IDENTIFICADO'}</div><h2>Confira os campos identificados</h2><p>Os campos continuam editáveis até a confirmação.</p></div>
+              <span className={`confidence confidence-${activeItem.source}`}><span className="confidence-badge">{sourceBadge}</span><small>{sourceDescription}</small></span>
+            </div>
+            {activeItem.sourcePages && activeItem.sourcePages.length > 0 && <div className="review-source-pages" aria-label="Páginas usadas na leitura">
+              <strong>Páginas consideradas na leitura</strong>
+              <div>{activeItem.sourcePages.map((page) => <span className={page.role === 'support' ? 'source-page support' : 'source-page'} key={page.pageNumber}>
+                <b>p. {page.pageNumber}</b> {sourcePageRoleLabel(page.role)}
+                {page.role === 'support' ? ' · não gera cobrança' : page.evidenceUnique
+                  ? ` · indício por ${sourceEvidenceLabel(page.evidenceKind)}`
+                  : page.role === 'payment_slip' ? ' · vínculo não confirmado; conferir' : ''}
+              </span>)}</div>
+            </div>}
+            <ReviewDocumentPreview
+              sourceUrl={activeItem.sourceUrl}
+              fileName={activeItem.fileName}
+              pageNumbers={activeItem.sourcePages?.map((page) => page.pageNumber) ?? []}
+            />
+            <div className="review-fields">
+              {activeFields && <>
+                <ReviewField label="Fornecedor" value={activeFields.supplier} type="text" onChange={(value) => updateField('supplier', value)} state={activeFields.supplier ? 'Conferir' : 'Necessário'} missing={!activeFields.supplier} />
+                <ReviewField label="Número do pedido" value={activeFields.orderNumber} type="text" onChange={(value) => updateField('orderNumber', value)} state={activeFields.orderNumber ? 'Conferir' : 'Opcional · pode ficar em branco'} optional />
+                <ReviewField label="Número do documento" value={activeFields.documentNumber} type="text" onChange={(value) => updateField('documentNumber', value)} state={activeFields.documentNumber ? 'Conferir' : 'Opcional · não identificado'} optional />
+                <ReviewField label="Data de emissão" value={activeFields.issueDate} type="date" onChange={(value) => updateField('issueDate', value)} state={activeFields.issueDate ? 'Conferir' : 'Opcional · não identificada'} optional />
+              </>}
+            </div>
+            {activeFields && <section className="review-installments" aria-labelledby="review-installments-title">
+              <div className="review-installments-heading">
+                <div><h3 id="review-installments-title">Vencimentos e parcelas</h3><p>Confira cada vencimento e valor antes de confirmar.</p></div>
+                <button className="button button-secondary button-small" type="button" onClick={addInstallment}><Plus size={14} />Adicionar parcela</button>
+              </div>
+              <div className="review-installment-list">
+                {activeFields.installments.map((installment, index) => {
+                  const rowLabel = `Parcela ${index + 1}`
+                  const amountValid = parseEditableAmount(installment.amount) !== null
+                  return <fieldset className="review-installment" key={`${activeItem.id}-installment-${index}`}>
+                    <legend>{rowLabel} de {activeFields.installments.length}</legend>
+                    <ReviewField label={`${rowLabel} — Identificação`} value={installment.installmentNumber} type="text" onChange={(value) => updateInstallment(index, 'installmentNumber', value)} state="Conferir no documento" />
+                    <ReviewField label={`${rowLabel} — Vencimento`} value={installment.dueDate} type="date" onChange={(value) => updateInstallment(index, 'dueDate', value)} state={installment.dueDate ? 'Conferir' : 'Necessário'} missing={!installment.dueDate} />
+                    <ReviewField label={`${rowLabel} — Valor`} value={installment.amount} type="text" inputMode="decimal" placeholder="0,00" onChange={(value) => updateInstallment(index, 'amount', value)} state={amountValid ? 'Conferir' : 'Necessário'} missing={!amountValid} />
+                    <button className="icon-button installment-remove" type="button" onClick={() => removeInstallment(index)} disabled={activeFields.installments.length < 2} aria-label={`Remover ${rowLabel.toLocaleLowerCase('pt-BR')}`}><Trash2 size={15} /></button>
+                  </fieldset>
+                })}
+              </div>
+              <div className="review-installments-total"><span>Total das parcelas · {activeFields.installments.length}</span><strong>{formatMoney(parsedTotal)}</strong></div>
+              {sourceInstallmentTotalDiffers && <div className="review-warning installment-total-warning"><AlertCircle size={16} /><span>A soma das parcelas difere do total identificado no XML. Confira o documento antes de confirmar.</span></div>}
+            </section>}
+            {canConfirm
+              ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, revise o fornecedor, o vencimento e o valor de cada parcela.</span></div>
+              : <div className="review-warning" role="alert"><AlertCircle size={17} /><span><strong>Para confirmar, complete:</strong> {confirmationBlockers.join(', ')}. Pedido, número do documento e data de emissão podem ficar em branco.</span></div>}
+            <div className="review-actions"><button className="button button-primary" disabled={!canConfirm || saving} onClick={async () => {
+              if (!activeFields) return
+              setConfirmationFeedback(null)
+              setSaving(true)
+              try {
+                setConfirmationFeedback(await onConfirm(activeItem, activeFields) ? 'success' : 'error')
+              } catch {
+                setConfirmationFeedback('error')
+              } finally {
+                setSaving(false)
+              }
+            }}><Check size={16} />{saving ? 'Salvando…' : demoMode ? 'Confirmar e incluir na prévia' : 'Confirmar obrigação'}</button></div>
+          </div>
+        </div>}
     </>
   )
 }
 
-function ReviewField({ label, value, type, state, onChange, missing = false, inputMode, placeholder }: {
+function ReviewField({ label, value, type, state, onChange, missing = false, optional = false, inputMode, placeholder }: {
   label: string
   value: string
   type: 'text' | 'date'
   state: string
   onChange: (value: string) => void
   missing?: boolean
+  optional?: boolean
   inputMode?: 'text' | 'decimal'
   placeholder?: string
 }) {
-  return <label className={`review-field ${missing ? 'field-missing' : ''}`}><span>{label}</span><input aria-label={label} type={type} value={value} inputMode={inputMode} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /><small>{missing ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />}{state}</small></label>
+  const optionalEmpty = optional && !value.trim()
+  return <label className={`review-field ${missing ? 'field-missing' : ''} ${optionalEmpty ? 'field-optional' : ''}`}><span>{label}</span><input aria-label={label} type={type} value={value} inputMode={inputMode} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} /><small>{missing ? <AlertCircle size={13} /> : optionalEmpty ? <span className="field-neutral-icon" aria-hidden="true">i</span> : <CheckCircle2 size={13} />}{state}</small></label>
 }
 
 function ObligationsPage({ title, obligations, dueSoonDays, filter, onFilter, onMarkPaid, onImport }: {
