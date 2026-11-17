@@ -655,6 +655,10 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   }
 
   const addFiles = (selected: FileList | File[]) => {
+    if (processing) {
+      onToast('Aguarde a conclusão da leitura atual antes de adicionar outros arquivos.')
+      return
+    }
     const incoming = Array.from(selected).filter((file) => /\.(pdf|xml|png|jpe?g|tiff?)$/i.test(file.name))
     setFiles((current) => [
       ...current,
@@ -788,8 +792,16 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
       const manualReviewCount = nonXmlFiles.filter((entry) => manualReviewFiles.has(entry.file)).length
       const messages: string[] = []
       if (xmlFiles.length) messages.push(`${xmlFiles.length - [...failed].filter((key) => xmlFiles.some((entry) => key.startsWith(`${entry.file.name}:`))).length} XML processado${xmlFiles.length === 1 ? '' : 's'} e salvo para revisão.`)
-      if (successfulNonXml) messages.push(`${successfulNonXml} PDF/imagem teve leitura automática concluída e aguarda confirmação.`)
-      if (manualReviewCount) messages.push(`${manualReviewCount} PDF/imagem não concluiu a leitura automática e precisa de conferência manual.`)
+      if (successfulNonXml) {
+        const completedVerb = successfulNonXml === 1 ? 'teve' : 'tiveram'
+        const waitVerb = successfulNonXml === 1 ? 'aguarda' : 'aguardam'
+        messages.push(`${successfulNonXml} arquivo${successfulNonXml === 1 ? '' : 's'} PDF/imagem ${completedVerb} a leitura automática concluída e ${waitVerb} confirmação.`)
+      }
+      if (manualReviewCount) {
+        const failedVerb = manualReviewCount === 1 ? 'não concluiu' : 'não concluíram'
+        const reviewVerb = manualReviewCount === 1 ? 'requer' : 'requerem'
+        messages.push(`A leitura automática ${failedVerb}; ${manualReviewCount} arquivo${manualReviewCount === 1 ? '' : 's'} PDF/imagem ${reviewVerb} conferência manual.`)
+      }
       if (drafts.length === 0 && failed.size === 0) messages.push('Os arquivos foram registrados como documentos de apoio; nenhuma cobrança foi criada.')
       if (failed.size) messages.push(`${failed.size} arquivo${failed.size === 1 ? '' : 's'} não concluiu a leitura. O documento permanece para conferência.`)
       onToast(messages.join(' '))
@@ -808,8 +820,8 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
         <div className={`upload-zone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files) }}>
           <div className="upload-illustration"><CloudUpload size={30} strokeWidth={1.6} /></div>
           <h2>Arraste seus arquivos para cá</h2><p>ou escolha os documentos no computador</p>
-          <button className="button button-primary" onClick={() => inputRef.current?.click()}><FileInput size={17} />Selecionar arquivos</button>
-          <input ref={inputRef} className="visually-hidden" type="file" multiple accept=".pdf,.xml,.png,.jpg,.jpeg,.tif,.tiff" onChange={(event) => {
+          <button className="button button-primary" onClick={() => inputRef.current?.click()} disabled={processing}><FileInput size={17} />Selecionar arquivos</button>
+          <input ref={inputRef} className="visually-hidden" type="file" multiple disabled={processing} accept=".pdf,.xml,.png,.jpg,.jpeg,.tif,.tiff" onChange={(event) => {
             if (event.currentTarget.files) addFiles(event.currentTarget.files)
             event.currentTarget.value = ''
           }} />
