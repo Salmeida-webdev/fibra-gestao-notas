@@ -113,7 +113,7 @@ describe('FIBRA dashboard preview', () => {
     expect(screen.queryByLabelText(/Identificação/)).toBeNull()
 
     await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
-    expect(await screen.findByText('NF-SINT-202')).toBeDefined()
+    expect(await screen.findByDisplayValue('NF-SINT-202')).toBeDefined()
     expect((screen.getByLabelText('Valor total da NF') as HTMLInputElement).value).toBe('249.90')
     await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
 
