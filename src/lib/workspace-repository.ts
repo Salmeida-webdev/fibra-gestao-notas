@@ -359,7 +359,9 @@ async function manualReviewFallback(input: {
 
 export async function uploadAndProcessDocument(input: {
   organizationId: string; userId: string; file: File
+  onProgress?: (stage: 'uploading' | 'reading' | 'saving') => void
 }): Promise<ReviewDraft[]> {
+  input.onProgress?.('uploading')
   const db = client()
   if (input.file.size <= 0 || input.file.size > 50 * 1024 * 1024) throw new Error('FILE_SIZE_NOT_ALLOWED')
   const mimeType = allowedMime(input.file)
@@ -405,12 +407,14 @@ export async function uploadAndProcessDocument(input: {
     body: { action: 'start', organization_id: input.organizationId, document_id: documentId },
   })
   if (start.error) {
+    input.onProgress?.('saving')
     return manualReviewFallback({
       organizationId: input.organizationId, documentId, file: input.file, storagePath,
       warning: 'OCR_NOT_CONFIGURED_OR_UNAVAILABLE',
     })
   }
 
+  input.onProgress?.('reading')
   let state = start.data?.status ?? 'processing'
   let pages = start.data?.pages as LlamaPageExtraction[] | undefined
   try {
@@ -424,17 +428,20 @@ export async function uploadAndProcessDocument(input: {
       if (state === 'completed') pages = poll.data?.pages as LlamaPageExtraction[]
     }
     if (state !== 'completed' || !pages?.length) {
+      input.onProgress?.('saving')
       return manualReviewFallback({
         organizationId: input.organizationId, documentId, file: input.file, storagePath,
         warning: state === 'failed' ? 'OCR_PROCESSING_FAILED' : 'OCR_RESULT_NEEDS_MANUAL_REVIEW',
       })
     }
   } catch {
+    input.onProgress?.('saving')
     return manualReviewFallback({
       organizationId: input.organizationId, documentId, file: input.file, storagePath,
       warning: 'OCR_STATUS_UNAVAILABLE',
     })
   }
+  input.onProgress?.('saving')
   const drafts = await saveOcrResult({ organizationId: input.organizationId, documentId, fileName: input.file.name, pages })
   const sourceUrl = await signedSourceUrl(storagePath)
   return drafts.map((draft) => ({ ...draft, source: 'ocr', sourceUrl }))

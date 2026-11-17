@@ -15,6 +15,7 @@ import { buildExportRows, downloadExcel } from './domain/excel-export'
 import { isReviewConfirmable, obligationFromReview, parseEditableAmount, reviewDraftFromXml } from './domain/review-drafts'
 import { extractPdfTextPages, summarizePdfTextPages, type PdfTextLayerSummary } from './domain/pdf-text-reader'
 import { parseFiscalXml } from './domain/xml-reader'
+import { mapConcurrent } from './domain/async-pool'
 import type { InstallmentRecord, ObligationRecord, ReviewDraft, ReviewedFieldValues, ReviewedInstallmentValues } from './domain/types'
 import './App.css'
 
@@ -23,6 +24,12 @@ type FilterMode = 'all' | 'open' | 'overdue' | 'soon' | 'paid'
 
 function localDateOnly(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+function formatElapsed(startedAt: number | undefined, now: number): string {
+  if (!startedAt) return ''
+  const totalSeconds = Math.max(0, Math.floor((now - startedAt) / 1000))
+  return `${String(Math.floor(totalSeconds / 60)).padStart(2, '0')}:${String(totalSeconds % 60).padStart(2, '0')}`
 }
 
 const today = localDateOnly()
@@ -614,7 +621,8 @@ function ReviewTable({ items, compact = false, onReview }: { items: ReviewDraft[
 
 interface SelectedImportFile {
   file: File
-  status: 'selected' | 'read' | 'pdf_text' | 'pdf_mixed' | 'pdf_scan' | 'ocr_pending' | 'error'
+  status: 'selected' | 'uploading' | 'reading' | 'saving' | 'read' | 'manual_review' | 'pdf_text' | 'pdf_mixed' | 'pdf_scan' | 'ocr_pending' | 'error'
+  processingStartedAt?: number
   pdfSummary?: PdfTextLayerSummary
 }
 
@@ -634,6 +642,18 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   const [files, setFiles] = useState<SelectedImportFile[]>([])
   const [dragging, setDragging] = useState(false)
   const [processing, setProcessing] = useState(false)
+  const [clockNow, setClockNow] = useState(Date.now())
+  useEffect(() => {
+    if (!processing) return
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [processing])
+  const updateFileStatus = (file: File, status: SelectedImportFile['status']) => {
+    setFiles((current) => current.map((item) => item.file === file
+      ? { ...item, status, ...(status === 'uploading' ? { processingStartedAt: Date.now() } : {}) }
+      : item))
+  }
+
   const addFiles = (selected: FileList | File[]) => {
     const incoming = Array.from(selected).filter((file) => /\.(pdf|xml|png|jpe?g|tiff?)$/i.test(file.name))
     setFiles((current) => [
@@ -661,6 +681,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
     setProcessing(true)
     const drafts: ReviewDraft[] = []
     const failed = new Set<string>()
+    const manualReviewFiles = new Set<File>()
     const pdfSummaries = new Map<string, PdfTextLayerSummary>()
     try {
       if (demoMode) {
@@ -712,45 +733,63 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
         return
       }
 
-      const xmlFiles = files.filter((item) => item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
-      const nonXmlFiles = files.filter((item) => !item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
-      for (const entry of files) {
+      const liveFiles = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review')
+      if (liveFiles.length === 0) {
+        onToast('Todos os arquivos desta lista já foram analisados. Selecione novos documentos para continuar.')
+        return
+      }
+      const xmlFiles = liveFiles.filter((item) => item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
+      const nonXmlFiles = liveFiles.filter((item) => !item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
+      const results = await mapConcurrent(liveFiles, 2, async (entry) => {
         const key = `${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`
-        setFiles((current) => current.map((item) => item.file === entry.file ? { ...item, status: 'ocr_pending' } : item))
+        updateFileStatus(entry.file, 'uploading')
         try {
+          let parsed: ReviewDraft[]
           if (entry.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml')) {
+            updateFileStatus(entry.file, 'reading')
             const xml = await entry.file.text()
             if (!xml.trim() || xml.length > 15_000_000) throw new Error('XML_SIZE_NOT_ALLOWED')
-            const parsed = reviewDraftFromXml(entry.file.name, parseFiscalXml(xml))
-            drafts.push(await persistXmlImport({
+            const draft = reviewDraftFromXml(entry.file.name, parseFiscalXml(xml))
+            updateFileStatus(entry.file, 'saving')
+            parsed = [await persistXmlImport({
               organizationId: liveContext!.organizationId,
               userId: liveContext!.userId,
               file: entry.file,
-              draft: parsed,
-            }))
+              draft,
+            })]
           } else {
-            const parsed = await uploadAndProcessDocument({
+            parsed = await uploadAndProcessDocument({
               organizationId: liveContext!.organizationId,
               userId: liveContext!.userId,
               file: entry.file,
+              onProgress: (stage) => updateFileStatus(entry.file, stage),
             })
-            drafts.push(...parsed)
           }
-          setFiles((current) => current.map((item) => item.file === entry.file ? { ...item, status: 'read' } : item))
+          if (parsed.some((draft) => draft.source === 'manual')) {
+            manualReviewFiles.add(entry.file)
+            updateFileStatus(entry.file, 'manual_review')
+          } else {
+            updateFileStatus(entry.file, 'read')
+          }
+          return parsed
         } catch (error) {
           failed.add(key)
           const code = error instanceof Error ? error.message : ''
-          setFiles((current) => current.map((item) => item.file === entry.file ? { ...item, status: 'error' } : item))
+          updateFileStatus(entry.file, 'error')
           if (code === 'DOCUMENT_ALREADY_IMPORTED') onToast('Este documento já foi importado neste espaço.')
+          return []
         }
-      }
+      })
+      drafts.push(...results.flat())
       if (drafts.length) await onParsedDrafts(drafts)
       const successfulNonXml = nonXmlFiles.filter((entry) =>
-        !failed.has(`${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`),
+        !failed.has(`${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`) && !manualReviewFiles.has(entry.file),
       ).length
+      const manualReviewCount = nonXmlFiles.filter((entry) => manualReviewFiles.has(entry.file)).length
       const messages: string[] = []
       if (xmlFiles.length) messages.push(`${xmlFiles.length - [...failed].filter((key) => xmlFiles.some((entry) => key.startsWith(`${entry.file.name}:`))).length} XML processado${xmlFiles.length === 1 ? '' : 's'} e salvo para revisão.`)
-      if (nonXmlFiles.length) messages.push(`${successfulNonXml} de ${nonXmlFiles.length} PDF/imagem enviado${successfulNonXml === 1 ? '' : 's'} ao LlamaParse; os campos extraídos aguardam confirmação.`)
+      if (successfulNonXml) messages.push(`${successfulNonXml} PDF/imagem teve leitura automática concluída e aguarda confirmação.`)
+      if (manualReviewCount) messages.push(`${manualReviewCount} PDF/imagem não concluiu a leitura automática e precisa de conferência manual.`)
       if (drafts.length === 0 && failed.size === 0) messages.push('Os arquivos foram registrados como documentos de apoio; nenhuma cobrança foi criada.')
       if (failed.size) messages.push(`${failed.size} arquivo${failed.size === 1 ? '' : 's'} não concluiu a leitura. O documento permanece para conferência.`)
       onToast(messages.join(' '))
@@ -758,6 +797,9 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
       setProcessing(false)
     }
   }
+
+  const activeCount = files.filter((entry) => entry.status === 'uploading' || entry.status === 'reading' || entry.status === 'saving').length
+  const waitingCount = files.filter((entry) => entry.status === 'selected').length
 
   return (
     <>
@@ -785,20 +827,30 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
         </aside>
       </div>
       <section className="panel selected-files">
-        <div className="panel-header"><div><h2>Arquivos selecionados</h2><p>{files.length} arquivo{files.length === 1 ? '' : 's'} nesta sessão</p></div>{files.length > 0 && <button className="text-button muted" onClick={() => setFiles([])}>Limpar lista</button>}</div>
+        <div className="panel-header"><div><h2>Arquivos selecionados</h2><p>{files.length} arquivo{files.length === 1 ? '' : 's'} nesta sessão</p></div>{files.length > 0 && <button className="text-button muted" onClick={() => setFiles([])} disabled={processing}>Limpar lista</button>}</div>
         {files.length === 0 ? <div className="empty-upload"><FileText size={22} /><span>Os arquivos selecionados aparecerão aqui antes da leitura.</span></div> : <div className="selected-file-list">{files.map((entry, index) => {
+          const elapsed = formatElapsed(entry.processingStartedAt, clockNow)
           const label = entry.status === 'read' ? (demoMode ? 'XML lido localmente · revisar' : 'Leitura pronta · revisar')
-            : entry.status === 'pdf_text' ? 'Texto pesquisável · campos pendentes'
-              : entry.status === 'pdf_mixed' ? 'Texto e scans · OCR pendente'
-                : entry.status === 'pdf_scan' ? 'Sem texto pesquisável · OCR pendente'
-                  : entry.status === 'ocr_pending' ? (demoMode ? 'Imagem · OCR pendente' : 'Enviado · leitura em andamento')
-                    : entry.status === 'error' ? 'Falha na leitura · verificar'
-                      : 'Selecionado · aguardando envio'
-          const tone = entry.status === 'read' ? 'paid' : entry.status === 'error' ? 'overdue' : 'neutral'
+            : entry.status === 'uploading' ? `Enviando · ${elapsed}`
+              : entry.status === 'reading' ? `Lendo documento · ${elapsed}`
+                : entry.status === 'saving' ? `Preparando revisão · ${elapsed}`
+                  : entry.status === 'pdf_text' ? 'Texto pesquisável · campos pendentes'
+                    : entry.status === 'pdf_mixed' ? 'Texto e scans · OCR pendente'
+                      : entry.status === 'pdf_scan' ? 'Sem texto pesquisável · OCR pendente'
+                        : entry.status === 'ocr_pending' ? (demoMode ? 'Imagem · OCR pendente' : 'Enviado · leitura em andamento')
+                          : entry.status === 'manual_review' ? 'Leitura incompleta · conferir campos'
+                            : entry.status === 'error' ? 'Falha na leitura · verificar'
+                              : 'Selecionado · aguardando envio'
+          const isActive = entry.status === 'uploading' || entry.status === 'reading' || entry.status === 'saving'
+          const tone = entry.status === 'read' ? 'paid' : entry.status === 'error' ? 'overdue' : isActive || entry.status === 'manual_review' ? 'soon' : 'neutral'
           const pdfDetail = entry.pdfSummary ? ` · ${entry.pdfSummary.pageCount} pág. · ${entry.pdfSummary.pagesWithText} com texto · ${entry.pdfSummary.pagesWithoutText} sem texto` : ''
-          return <div className="selected-file" key={`${entry.file.name}-${index}`}><span className="file-icon"><FileText size={17} /></span><div><strong>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(2)} MB · {entry.file.type || 'tipo não informado'}{pdfDetail}</span></div><span className={`status-pill ${tone}`}>{label}</span><button className="icon-button" aria-label={`Remover ${entry.file.name}`} onClick={() => setFiles((current) => current.filter((_, i) => i !== index))}><X size={16} /></button></div>
+          return <div className="selected-file" key={`${entry.file.name}-${index}`}><span className="file-icon"><FileText size={17} /></span><div><strong>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(2)} MB · {entry.file.type || 'tipo não informado'}{pdfDetail}</span></div><span className={`status-pill ${tone}`}>{label}</span><button className="icon-button" aria-label={`Remover ${entry.file.name}`} onClick={() => setFiles((current) => current.filter((_, i) => i !== index))} disabled={processing}><X size={16} /></button></div>
         })}</div>}
-        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Arquivos não enviados nesta prévia.' : 'Uma análise por arquivo; sem repetição automática.'}</span><button className="button button-primary" onClick={processFiles} disabled={processing}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : 'Enviar para leitura'} <ArrowRight size={16} /></button></div>}
+        {processing && !demoMode && <div className="import-progress" role="status" aria-live="polite">
+          <strong>{activeCount > 0 ? `${activeCount} arquivo${activeCount === 1 ? '' : 's'} em processamento` : 'Finalizando a lista de revisão'}</strong>
+          <span>{waitingCount > 0 ? `${waitingCount} aguardando. ` : ''}PDFs e imagens podem levar alguns minutos, conforme o número de páginas. A etapa e o tempo de cada arquivo aparecem na lista.</span>
+        </div>}
+        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Arquivos não enviados nesta prévia.' : 'PDFs e imagens: no máximo dois em processamento por vez.'}</span><button className="button button-primary" onClick={processFiles} disabled={processing}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : 'Enviar para leitura'} <ArrowRight size={16} /></button></div>}
       </section>
     </>
   )
