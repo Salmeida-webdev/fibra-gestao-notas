@@ -207,6 +207,9 @@
 .import-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px; color: #7f8263; border-radius: 7px; background: #f7f8ef; font-size: 8px; line-height: 1.5; }
 .import-note svg { flex: 0 0 auto; color: #7e8821; }
 .selected-files { padding: 17px 18px; }
+.import-progress { display: grid; gap: 4px; margin-top: 12px; padding: 11px 12px; color: #586c45; border: 1px solid #e3e9cf; border-radius: 8px; background: #fafbf4; font-size: 9px; line-height: 1.5; }
+.import-progress strong { color: #445b35; font-size: 10px; }
+.import-progress span { color: #778469; }
 .selected-files .panel-header { align-items: center; }
 .selected-files .panel-header h2 { margin: 0; }
 .selected-files .panel-header p { margin-top: 5px; }
