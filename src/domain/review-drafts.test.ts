@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { obligationFromReview, parseEditableAmount, reviewDraftFromXml } from './review-drafts'
-import type { ReviewedFieldValues, XmlInvoiceExtraction } from './types'
+import { editableFieldsFor, obligationFromReview, parseEditableAmount, reviewDraftFromXml } from './review-drafts'
+import type { ReviewDraft, ReviewedFieldValues, XmlInvoiceExtraction } from './types'
 
 const extraction: XmlInvoiceExtraction = {
   documentKind: 'nfe',
@@ -40,6 +40,35 @@ describe('review drafts', () => {
     expect(parseEditableAmount('valor inválido')).toBeNull()
   })
 
+  it('uses the document total as the single charge amount when the due row has no amount', () => {
+    const draft: ReviewDraft = {
+      id: 'single-missing-row-amount', fileName: 'nf-sintetica.xml', kindLabel: 'NF-e',
+      issue: 'Confira os dados', supplier: 'Fornecedor Sintético', documentNumber: 'NF-SINT-20',
+      orderNumber: null, issueDate: '2026-03-10', dueDate: '2026-04-10', amountCents: 345670,
+      confidence: null, warnings: [], source: 'xml',
+      installments: [{ installmentNumber: null, dueDate: null, amountCents: null }],
+    }
+
+    expect(editableFieldsFor(draft).installments).toEqual([
+      { installmentNumber: '01', dueDate: '2026-04-10', amount: '3456.70' },
+    ])
+  })
+
+  it('does not distribute a document total across multiple due rows', () => {
+    const draft: ReviewDraft = {
+      id: 'multiple-missing-row-amounts', fileName: 'nf-sintetica.xml', kindLabel: 'NF-e',
+      issue: 'Confira os dados', supplier: 'Fornecedor Sintético', documentNumber: 'NF-SINT-21',
+      orderNumber: null, issueDate: '2026-03-10', dueDate: '2026-04-10', amountCents: 345670,
+      confidence: null, warnings: [], source: 'xml',
+      installments: [
+        { installmentNumber: null, dueDate: '2026-04-10', amountCents: null },
+        { installmentNumber: null, dueDate: '2026-05-10', amountCents: null },
+      ],
+    }
+
+    expect(editableFieldsFor(draft).installments.map((item) => item.amount)).toEqual(['', ''])
+  })
+
   it('creates a confirmed obligation only when supplier, due date and positive amount are valid', () => {
     const obligation = obligationFromReview(reviewed, {
       id: 'obligation-1',
@@ -58,8 +87,8 @@ describe('review drafts', () => {
     const obligation = obligationFromReview({
       ...reviewed,
       installments: [
-        { installmentNumber: '01', dueDate: '2026-04-10', amount: '999,50' },
-        { installmentNumber: '02', dueDate: '2026-05-10', amount: '1000,40' },
+        { installmentNumber: 'not-needed', dueDate: '2026-04-10', amount: '999,50' },
+        { installmentNumber: 'not-needed', dueDate: '2026-05-10', amount: '1000,40' },
       ],
     }, { id: 'obligation-split', createdAt: '2026-03-10T12:00:00.000Z' })
 

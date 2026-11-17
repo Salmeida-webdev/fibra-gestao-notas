@@ -13,7 +13,6 @@ export interface ExportRow {
   supplier: string
   documentNumber: string
   orderNumber: string
-  installment: string
   issueDate: string
   dueDate: string
   amountCents: number
@@ -42,7 +41,6 @@ export function buildExportRows(
         supplier: obligation.supplier,
         documentNumber: obligation.documentNumber ?? '',
         orderNumber: obligation.orderNumber ?? '',
-        installment: installment.id === 'sem-parcela' ? '' : installment.id,
         issueDate: obligation.issueDate ?? '',
         dueDate: installment.dueDate ?? '',
         amountCents: installment.amountCents,
@@ -62,7 +60,7 @@ export async function createExcelWorkbook(
   const workbook = new ExcelJSRuntime.Workbook()
   workbook.creator = 'FIBRA Gestão de Notas'
   workbook.created = new Date()
-  const sheet = workbook.addWorksheet('Contas e parcelas', {
+  const sheet = workbook.addWorksheet('Obrigações', {
     views: [{ state: 'frozen', ySplit: 1 }],
   })
 
@@ -70,7 +68,6 @@ export async function createExcelWorkbook(
     { header: 'Fornecedor', key: 'supplier', width: 32 },
     { header: 'Documento', key: 'documentNumber', width: 18 },
     { header: 'Pedido', key: 'orderNumber', width: 18 },
-    { header: 'Parcela', key: 'installment', width: 14 },
     { header: 'Emissão', key: 'issueDate', width: 15 },
     { header: 'Vencimento', key: 'dueDate', width: 15 },
     { header: 'Valor', key: 'amountCents', width: 17 },
@@ -91,8 +88,16 @@ export async function createExcelWorkbook(
   const dueSoonThrough = endDate.toISOString().slice(0, 10)
 
   for (const data of rows) {
+    const status = data.status === 'Paga' || data.status === 'Cancelada'
+      ? data.status
+      : data.dueDate && data.dueDate < options.today
+        ? 'Vencida'
+        : data.dueDate && data.dueDate <= dueSoonThrough
+          ? 'Vence em breve'
+          : 'Em aberto'
     const excelRow = sheet.addRow({
       ...data,
+      status,
       amountCents: data.amountCents / 100,
       issueDate: data.issueDate ? new Date(`${data.issueDate}T00:00:00Z`) : null,
       dueDate: data.dueDate ? new Date(`${data.dueDate}T00:00:00Z`) : null,
@@ -102,9 +107,9 @@ export async function createExcelWorkbook(
     for (const column of ['issueDate', 'dueDate', 'paidAt']) excelRow.getCell(column).numFmt = 'dd/mm/yyyy'
 
     let fill: string | null = null
-    if (data.status === 'Paga') fill = 'FFE8F5EE'
-    else if (data.status === 'Em aberto' && data.dueDate && data.dueDate < options.today) fill = 'FFFFE6E4'
-    else if (data.status === 'Em aberto' && data.dueDate && data.dueDate <= dueSoonThrough) fill = 'FFFFF2D8'
+    if (status === 'Paga') fill = 'FFE8F5EE'
+    else if (status === 'Vencida') fill = 'FFFFE6E4'
+    else if (status === 'Vence em breve') fill = 'FFFFF2D8'
     if (fill) {
       excelRow.eachCell((cell) => {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill as string } }
@@ -113,7 +118,7 @@ export async function createExcelWorkbook(
     excelRow.getCell('status').font = { bold: true }
   }
 
-  sheet.autoFilter = { from: 'A1', to: 'I1' }
+  sheet.autoFilter = { from: 'A1', to: 'H1' }
   return workbook
 }
 

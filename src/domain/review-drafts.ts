@@ -45,23 +45,43 @@ export function parseEditableAmount(value: string): number | null {
   return cents !== null && cents > 0 ? cents : null
 }
 
+export function editableFieldsFor(item: ReviewDraft): ReviewedFieldValues {
+  const isSingleCharge = item.installments.length === 1
+  const installments = item.installments.length > 0
+    ? item.installments.map((installment, index) => ({
+      installmentNumber: String(index + 1).padStart(2, '0'),
+      dueDate: installment.dueDate ?? (isSingleCharge ? item.dueDate ?? '' : ''),
+      amount: installment.amountCents !== null
+        ? (installment.amountCents / 100).toFixed(2)
+        : isSingleCharge && item.amountCents !== null
+          ? (item.amountCents / 100).toFixed(2)
+          : '',
+    }))
+    : [{
+      installmentNumber: '01',
+      dueDate: item.dueDate ?? '',
+      amount: item.amountCents === null ? '' : (item.amountCents / 100).toFixed(2),
+    }]
+
+  return {
+    supplier: item.supplier ?? '',
+    documentNumber: item.documentNumber ?? '',
+    orderNumber: item.orderNumber ?? '',
+    issueDate: item.issueDate && validIsoDate(item.issueDate) ? item.issueDate : '',
+    installments,
+  }
+}
+
 export function isReviewConfirmable(fields: ReviewedFieldValues): boolean {
   const supplier = fields.supplier.trim()
   if (!supplier || fields.installments.length === 0) return false
-
-  const labels = fields.installments.map((item, index) => normalizedInstallmentLabel(item.installmentNumber, index, fields.installments.length))
-  if (new Set(labels.map((label) => label.toLocaleLowerCase('pt-BR'))).size !== labels.length) return false
-
   return fields.installments.every((item) =>
     validIsoDate(item.dueDate.trim()) && parseEditableAmount(item.amount) !== null,
   )
 }
 
-function normalizedInstallmentLabel(value: string, index: number, count: number): string {
-  const trimmed = value.trim() || String(index + 1).padStart(2, '0')
-  if (count === 1 && /^\d{1,3}$/.test(trimmed)) return `${trimmed.padStart(2, '0')}/01`
-  if (count > 1 && /^\d{1,3}$/.test(trimmed)) return `${trimmed.padStart(2, '0')}/${String(count).padStart(2, '0')}`
-  return trimmed
+function internalInstallmentId(index: number, count: number): string {
+  return `${String(index + 1).padStart(2, '0')}/${String(count).padStart(2, '0')}`
 }
 
 export function obligationFromReview(
@@ -79,7 +99,7 @@ export function obligationFromReview(
     issueDate: validIsoDate(fields.issueDate) ? fields.issueDate : null,
     createdAt: options.createdAt,
     installments: fields.installments.map((item, index) => ({
-      id: normalizedInstallmentLabel(item.installmentNumber, index, fields.installments.length),
+      id: internalInstallmentId(index, fields.installments.length),
       dueDate: item.dueDate.trim(),
       amountCents: parseEditableAmount(item.amount)!,
       status: 'open',

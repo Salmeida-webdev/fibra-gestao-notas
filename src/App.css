@@ -478,3 +478,91 @@
   .review-document-preview-stage img { max-height: 60vh; }
   .review-document-preview-header { align-items: flex-start; flex-direction: column; }
 }
+
+
+/* Clearer review fields and multi-document Excel preview */
+.review-installment {
+  grid-template-columns: minmax(150px, 1fr) minmax(165px, 1fr) 30px;
+}
+.review-installment .review-field {
+  min-height: 72px;
+  padding: 9px 10px;
+}
+.review-installment .review-field > span { font-size: 9px; }
+.review-installment .review-field input { font-size: 13px; }
+.review-installment .review-field > small { font-size: 8px; }
+.export-range-warning { margin: -2px 0 12px; }
+.export-empty-hint {
+  margin: 10px 0 0;
+  color: #8a6b35;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.excel-preview-scroll {
+  margin-top: 14px;
+  overflow-x: auto;
+  border: 1px solid #e7ece8;
+  border-radius: 8px;
+}
+.excel-preview-table {
+  width: 100%;
+  min-width: 570px;
+  border-collapse: collapse;
+  font-size: 10px;
+}
+.excel-preview-table th {
+  padding: 9px 8px;
+  color: #53695e;
+  background: #f5f7f3;
+  font-size: 9px;
+  text-align: left;
+}
+.excel-preview-table td {
+  max-width: 190px;
+  padding: 9px 8px;
+  overflow: hidden;
+  color: #51665a;
+  border-top: 1px solid #edf0ed;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.excel-preview-table td:nth-child(4) {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.export-preview-status {
+  display: inline-flex;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #f1f4f2;
+  font-size: 9px;
+}
+.export-preview-status.paga { color: #26714e; background: #e8f5ee; }
+.export-preview-status.em-aberto { color: #7c6431; background: #fff4d9; }
+.export-preview-status.cancelada { color: #64717a; background: #eef1f2; }
+.excel-preview-more {
+  display: block;
+  padding: 8px;
+  color: #7b8a82;
+  border-top: 1px solid #edf0ed;
+  font-size: 10px;
+}
+.excel-preview-empty {
+  margin-top: 14px;
+  padding: 20px;
+  color: #7c8c83;
+  border: 1px dashed #dce5de;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+}
+.export-footnote span { line-height: 1.45; }
+@media (max-width: 520px) {
+  .review-installment { grid-template-columns: minmax(0, 1fr); }
+  .installment-remove { justify-self: end; }
+}
+
+.export-preview-status.vencida { color: #923f38; background: #fde9e7; }
+.export-preview-status.vence-em-breve { color: #805f1d; background: #fff2d2; }
+.export-preview-status.em-aberto { color: #536a7a; background: #f1f4f2; }

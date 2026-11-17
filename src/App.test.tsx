@@ -55,7 +55,7 @@ describe('FIBRA dashboard preview', () => {
     expect(await screen.findByRole('heading', { name: 'Revisar leitura' })).toBeDefined()
     await user.click(screen.getByRole('button', { name: /fiscal-sintetico.xml/i }))
     expect((screen.getByLabelText('Fornecedor') as HTMLInputElement).value).toBe('Fornecedor Sintético')
-    expect((screen.getByLabelText('Parcela 1 — Vencimento') as HTMLInputElement).value).toBe('2026-12-02')
+    expect((screen.getByLabelText('Vencimento') as HTMLInputElement).value).toBe('2026-12-02')
 
     await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
     expect(await screen.findByText(/Obrigação adicionada à prévia desta sessão/i)).toBeDefined()
@@ -77,15 +77,51 @@ describe('FIBRA dashboard preview', () => {
     await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
     await user.click(await screen.findByRole('button', { name: /parcelas-sinteticas.xml/i }))
 
-    expect((screen.getByLabelText('Parcela 1 — Valor') as HTMLInputElement).value).toBe('124.95')
-    expect((screen.getByLabelText('Parcela 2 — Valor') as HTMLInputElement).value).toBe('124.95')
+    expect((screen.getByLabelText('Valor do vencimento 1') as HTMLInputElement).value).toBe('124.95')
+    expect((screen.getByLabelText('Valor do vencimento 2') as HTMLInputElement).value).toBe('124.95')
     await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
     await user.click(screen.getByRole('button', { name: 'Obrigações' }))
 
     const importedRows = screen.getAllByRole('row').filter((row) => row.textContent?.includes('Fornecedor Sintético'))
     expect(importedRows).toHaveLength(2)
-    expect(importedRows[0].textContent).toContain('01/02')
-    expect(importedRows[1].textContent).toContain('02/02')
+    expect(importedRows[0].textContent).not.toContain('01/02')
+    expect(importedRows[1].textContent).not.toContain('02/02')
+  })
+
+  it('imports several XML files in one batch, auto-advances, and previews them together for Excel', async () => {
+    const user = userEvent.setup()
+    const firstXml = syntheticXml
+      .replace('NF-SINT-101', 'NF-SINT-201')
+      .replace('Fornecedor Sintético', 'Fornecedor Lote A')
+      .replace('PED-SINT-20', 'PED-LOTE-A')
+    const secondXml = syntheticXml
+      .replace('NF-SINT-101', 'NF-SINT-202')
+      .replace('Fornecedor Sintético', 'Fornecedor Lote B')
+      .replace('PED-SINT-20', 'PED-LOTE-B')
+    const { container } = render(<App />)
+    await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    await user.upload(fileInput, [
+      syntheticFile('lote-a.xml', 'text/xml', firstXml),
+      syntheticFile('lote-b.xml', 'text/xml', secondXml),
+    ])
+    await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
+
+    expect(await screen.findByRole('heading', { name: 'Revisar leitura' })).toBeDefined()
+    await user.click(screen.getByRole('button', { name: /lote-a.xml/i }))
+    expect((screen.getByLabelText('Valor total da NF') as HTMLInputElement).value).toBe('249.90')
+    expect(screen.queryByLabelText(/Identificação/)).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
+    expect(await screen.findByText('NF-SINT-202')).toBeDefined()
+    expect((screen.getByLabelText('Valor total da NF') as HTMLInputElement).value).toBe('249.90')
+    await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
+
+    await user.click(screen.getByRole('button', { name: 'Relatórios e Excel' }))
+    const preview = await screen.findByRole('table', { name: 'Prévia das linhas da exportação' })
+    expect(preview.textContent).toContain('Fornecedor Lote A')
+    expect(preview.textContent).toContain('Fornecedor Lote B')
+    expect(screen.getByRole('button', { name: /Baixar Excel ·/ })).toBeDefined()
   })
 
   it('analyzes a synthetic scanned-style PDF locally and marks the page for OCR', async () => {
@@ -129,7 +165,7 @@ describe('FIBRA dashboard preview', () => {
 
     await user.click(screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }))
     expect(await screen.findByText('Obrigação confirmada')).toBeDefined()
-    await user.click(screen.getByRole('button', { name: 'Exportar para Excel' }))
+    await user.click(screen.getByRole('button', { name: 'Excel das confirmadas' }))
     expect(await screen.findByRole('heading', { name: 'Relatórios e Excel' })).toBeDefined()
   })
 
