@@ -1036,12 +1036,12 @@ function ReviewPage({ items, confirmedCount, onConfirm, onOpenReports, onRefresh
             </div>
             {activeFields && <section className="review-installments" aria-labelledby="review-installments-title">
               <div className="review-installments-heading">
-                <div><h3 id="review-installments-title">Vencimentos</h3><p>{activeFields.installments.length === 1 ? 'Confira o vencimento e o valor total do documento.' : 'Confira o valor e o vencimento de cada cobrança.'}</p></div>
+                <div><h3 id="review-installments-title">Vencimentos</h3><p>{activeInstallmentCount === 1 ? 'Confira o vencimento e o valor total do documento.' : 'Confira o valor e o vencimento de cada cobrança.'}</p></div>
                 <button className="button button-secondary button-small" type="button" onClick={addInstallment}><Plus size={14} />Adicionar vencimento</button>
               </div>
               <div className="review-installment-list">
                 {activeFields.installments.map((installment, index) => {
-                  const isSingleCharge = activeFields.installments.length === 1
+                  const isSingleCharge = activeInstallmentCount === 1
                   const rowLabel = isSingleCharge ? 'Cobrança única' : `Vencimento ${index + 1}`
                   const dueDateLabel = isSingleCharge ? 'Vencimento' : `Data do vencimento ${index + 1}`
                   const isFiscalInvoice = /^(NF-e|NFS-e|DANFE)/i.test(activeItem.kindLabel)
@@ -1057,11 +1057,11 @@ function ReviewPage({ items, confirmedCount, onConfirm, onOpenReports, onRefresh
                   </fieldset>
                 })}
               </div>
-              <div className="review-installments-total"><span>{activeFields.installments.length === 1 ? 'Valor total do documento' : `Soma dos vencimentos · ${activeFields.installments.length}`}</span><strong>{formatMoney(parsedTotal)}</strong></div>
+              <div className="review-installments-total"><span>{activeInstallmentCount === 1 ? 'Valor total do documento' : `Soma dos vencimentos · ${activeFields.installments.length}`}</span><strong>{formatMoney(parsedTotal)}</strong></div>
               {sourceInstallmentTotalDiffers && <div className="review-warning installment-total-warning"><AlertCircle size={16} /><span>A soma dos vencimentos difere do total identificado no XML. Confira o documento antes de confirmar.</span></div>}
             </section>}
             {canConfirm
-              ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, confira o fornecedor, o vencimento e {activeFields.installments.length === 1 ? 'o valor total do documento' : 'o valor de cada vencimento'}.</span></div>
+              ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, confira o fornecedor, o vencimento e {activeInstallmentCount === 1 ? 'o valor total do documento' : 'o valor de cada vencimento'}.</span></div>
               : <div className="review-warning" role="alert"><AlertCircle size={17} /><span><strong>Para confirmar, complete:</strong> {confirmationBlockers.join(', ')}. Pedido, número do documento e data de emissão podem ficar em branco.</span></div>}
             <div className="review-actions"><button className="button button-primary" disabled={!canConfirm || saving} onClick={async () => {
               if (!activeFields) return
