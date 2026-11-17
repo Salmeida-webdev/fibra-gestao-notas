@@ -937,11 +937,12 @@ function ReviewPage({ items, confirmedCount, onConfirm, onOpenReports, onRefresh
     }))
   }
   const canConfirm = Boolean(activeFields && isReviewConfirmable(activeFields))
+  const activeInstallmentCount = activeFields?.installments.length ?? 0
   const confirmationBlockers = activeFields ? [
     ...(!activeFields.supplier.trim() ? ['fornecedor'] : []),
-    ...(activeFields.installments.length === 0 ? ['ao menos uma parcela'] : []),
+    ...(activeInstallmentCount === 0 ? ['ao menos um vencimento'] : []),
     ...activeFields.installments.flatMap((installment, index) => {
-      const isSingleCharge = activeFields.installments.length === 1
+      const isSingleCharge = activeInstallmentCount === 1
       const isFiscalInvoice = /^(NF-e|NFS-e|DANFE)/i.test(activeItem?.kindLabel ?? '')
       const label = index + 1
       const date = installment.dueDate
