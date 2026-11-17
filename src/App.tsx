@@ -12,11 +12,11 @@ import {
 } from 'lucide-react'
 import { calculateDashboardMetrics } from './domain/dashboard'
 import { buildExportRows, downloadExcel } from './domain/excel-export'
-import { isReviewConfirmable, obligationFromReview, parseEditableAmount, reviewDraftFromXml } from './domain/review-drafts'
+import { editableFieldsFor, isReviewConfirmable, obligationFromReview, parseEditableAmount, reviewDraftFromXml } from './domain/review-drafts'
 import { extractPdfTextPages, summarizePdfTextPages, type PdfTextLayerSummary } from './domain/pdf-text-reader'
 import { parseFiscalXml } from './domain/xml-reader'
 import { mapConcurrent } from './domain/async-pool'
-import type { InstallmentRecord, ObligationRecord, ReviewDraft, ReviewedFieldValues, ReviewedInstallmentValues } from './domain/types'
+import type { InstallmentRecord, ObligationRecord, ReviewDraft, ReviewedFieldValues } from './domain/types'
 import './App.css'
 
 type Page = 'dashboard' | 'import' | 'review' | 'obligations' | 'payments' | 'reports' | 'settings'
@@ -459,8 +459,8 @@ function App() {
           {page === 'review' && <ReviewPage
             items={reviews}
             onConfirm={confirmReview}
+            confirmedCount={obligations.length}
             onOpenReports={() => openPage('reports')}
-            onOpenObligations={() => openPage('obligations')}
             onRefresh={() => refreshWorkspace()}
             demoMode={demoMode}
           />}
@@ -812,10 +812,11 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
 
   const activeCount = files.filter((entry) => entry.status === 'uploading' || entry.status === 'reading' || entry.status === 'saving').length
   const waitingCount = files.filter((entry) => entry.status === 'selected').length
+  const processedCount = Math.max(0, files.length - waitingCount - activeCount)
 
   return (
     <>
-      <div className="page-heading"><div><div className="eyebrow">ENTRADA DE DOCUMENTOS</div><h1>Importar documentos</h1><p>Adicione notas, faturas e boletos para iniciar a conferência.</p></div><span className="tag tag-demo"><Sparkles size={14} />{demoMode ? 'Prévia' : 'Leitura controlada'}</span></div>
+      <div className="page-heading"><div><div className="eyebrow">ENTRADA DE DOCUMENTOS</div><h1>Importar documentos</h1><p>Selecione várias notas, faturas e boletos de uma vez; cada arquivo entra na fila para conferência.</p></div><span className="tag tag-demo"><Sparkles size={14} />{demoMode ? 'Prévia' : 'Leitura controlada'}</span></div>
       <div className="import-layout">
         <div className={`upload-zone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files) }}>
           <div className="upload-illustration"><CloudUpload size={30} strokeWidth={1.6} /></div>
@@ -859,35 +860,13 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
           return <div className="selected-file" key={`${entry.file.name}-${index}`}><span className="file-icon"><FileText size={17} /></span><div><strong>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(2)} MB · {entry.file.type || 'tipo não informado'}{pdfDetail}</span></div><span className={`status-pill ${tone}`}>{label}</span><button className="icon-button" aria-label={`Remover ${entry.file.name}`} onClick={() => setFiles((current) => current.filter((_, i) => i !== index))} disabled={processing}><X size={16} /></button></div>
         })}</div>}
         {processing && !demoMode && <div className="import-progress" role="status" aria-live="polite">
-          <strong>{activeCount > 0 ? `${activeCount} arquivo${activeCount === 1 ? '' : 's'} em processamento` : 'Finalizando a lista de revisão'}</strong>
-          <span>{waitingCount > 0 ? `${waitingCount} aguardando. ` : ''}PDFs e imagens podem levar alguns minutos, conforme o número de páginas. A etapa e o tempo de cada arquivo aparecem na lista.</span>
+          <strong>{processedCount} de {files.length} arquivos processados · {activeCount} em andamento</strong>
+          <span>{waitingCount > 0 ? `${waitingCount} na fila. ` : ''}Até dois PDFs/imagens são processados ao mesmo tempo; o restante aguarda a vez. O tempo e a etapa de cada arquivo aparecem na lista.</span>
         </div>}
-        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Arquivos não enviados nesta prévia.' : 'PDFs e imagens: no máximo dois em processamento por vez.'}</span><button className="button button-primary" onClick={processFiles} disabled={processing}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : 'Enviar para leitura'} <ArrowRight size={16} /></button></div>}
+        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'Você pode selecionar 3 ou 4 arquivos juntos; PDFs/imagens entram em fila, com até dois em paralelo.'} Depois, confirme as obrigações e baixe um único Excel com todas as confirmadas.</span><button className="button button-primary" onClick={processFiles} disabled={processing}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : 'Enviar para leitura'} <ArrowRight size={16} /></button></div>}
       </section>
     </>
   )
-}
-
-function editableFieldsFor(item: ReviewDraft): ReviewedFieldValues {
-  const installments: ReviewedInstallmentValues[] = item.installments.length > 0
-    ? item.installments.map((installment, index) => ({
-      installmentNumber: installment.installmentNumber?.trim() || String(index + 1).padStart(2, '0'),
-      dueDate: installment.dueDate ?? '',
-      amount: installment.amountCents === null ? '' : (installment.amountCents / 100).toFixed(2),
-    }))
-    : [{
-      installmentNumber: '01',
-      dueDate: item.dueDate ?? '',
-      amount: item.amountCents === null ? '' : (item.amountCents / 100).toFixed(2),
-    }]
-
-  return {
-    supplier: item.supplier ?? '',
-    documentNumber: item.documentNumber ?? '',
-    orderNumber: item.orderNumber ?? '',
-    issueDate: item.issueDate && /^\d{4}-\d{2}-\d{2}$/.test(item.issueDate) ? item.issueDate : '',
-    installments,
-  }
 }
 
 function sourcePageRoleLabel(role: string): string {
@@ -909,11 +888,11 @@ function sourceEvidenceLabel(kind: string | null): string {
   return labels[kind ?? ''] ?? 'sem evidência de vínculo'
 }
 
-function ReviewPage({ items, onConfirm, onOpenReports, onOpenObligations, onRefresh, demoMode }: {
+function ReviewPage({ items, confirmedCount, onConfirm, onOpenReports, onRefresh, demoMode }: {
   items: ReviewDraft[]
+  confirmedCount: number
   onConfirm: (draft: ReviewDraft, fields: ReviewedFieldValues) => boolean | Promise<boolean>
   onOpenReports: () => void
-  onOpenObligations: () => void
   onRefresh: () => void | Promise<unknown>
   demoMode: boolean
 }) {
@@ -928,7 +907,7 @@ function ReviewPage({ items, onConfirm, onOpenReports, onOpenObligations, onRefr
     setConfirmationFeedback(null)
     setEdits((current) => ({ ...current, [activeItem.id]: { ...activeFields, [name]: value } }))
   }
-  const updateInstallment = (index: number, name: keyof ReviewedInstallmentValues, value: string) => {
+  const updateInstallment = (index: number, name: 'dueDate' | 'amount', value: string) => {
     if (!activeItem || !activeFields) return
     setConfirmationFeedback(null)
     const installments = activeFields.installments.map((item, itemIndex) => itemIndex === index ? { ...item, [name]: value } : item)
@@ -958,21 +937,25 @@ function ReviewPage({ items, onConfirm, onOpenReports, onOpenObligations, onRefr
     }))
   }
   const canConfirm = Boolean(activeFields && isReviewConfirmable(activeFields))
+  const activeInstallmentCount = activeFields?.installments.length ?? 0
   const confirmationBlockers = activeFields ? [
     ...(!activeFields.supplier.trim() ? ['fornecedor'] : []),
-    ...(activeFields.installments.length === 0 ? ['ao menos uma parcela'] : []),
+    ...(activeInstallmentCount === 0 ? ['ao menos um vencimento'] : []),
     ...activeFields.installments.flatMap((installment, index) => {
+      const isSingleCharge = activeInstallmentCount === 1
+      const isFiscalInvoice = /^(NF-e|NFS-e|DANFE)/i.test(activeItem?.kindLabel ?? '')
       const label = index + 1
       const date = installment.dueDate
       const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T00:00:00Z`) : null
       const dateIsValid = Boolean(parsedDate && !Number.isNaN(parsedDate.valueOf()) && parsedDate.toISOString().slice(0, 10) === date)
       return [
-        ...(!dateIsValid ? [`vencimento da parcela ${label}`] : []),
-        ...(parseEditableAmount(installment.amount) === null ? [`valor da parcela ${label}`] : []),
+        ...(!dateIsValid ? [isSingleCharge ? 'vencimento' : `vencimento ${label}`] : []),
+        ...(parseEditableAmount(installment.amount) === null
+          ? [isSingleCharge ? isFiscalInvoice ? 'valor total da NF' : 'valor total do documento' : `valor do vencimento ${label}`]
+          : []),
       ]
     }),
   ] : []
-  if (activeFields && !canConfirm && confirmationBlockers.length === 0) confirmationBlockers.push('identificações de parcela diferentes')
   const parsedTotal = activeFields?.installments.reduce((sum, item) => sum + (parseEditableAmount(item.amount) ?? 0), 0) ?? 0
   const sourceInstallmentTotalDiffers = Boolean(
     activeItem?.installments.length
@@ -994,18 +977,20 @@ function ReviewPage({ items, onConfirm, onOpenReports, onOpenObligations, onRefr
     : ''
   return (
     <>
-      <div className="page-heading"><div><div className="eyebrow">CONFERÊNCIA HUMANA</div><h1>Revisar leitura</h1><p>A leitura é uma sugestão até você confirmar.</p></div><span className="tag tag-review"><ClipboardCheck size={14} />{items.length} aguardando</span></div>
+      <div className="page-heading"><div><div className="eyebrow">CONFERÊNCIA HUMANA</div><h1>Revisar leitura</h1><p>Confira cada documento. Após confirmar, o próximo da fila abre automaticamente.</p></div><span className="tag tag-review"><ClipboardCheck size={14} />{items.length} aguardando</span></div>
       {confirmationFeedback && <div className={`review-result-banner ${confirmationFeedback}`} role={confirmationFeedback === 'error' ? 'alert' : 'status'}>
         <div>
           <strong>{confirmationFeedback === 'success' ? 'Obrigação confirmada' : 'Confirmação não verificada'}</strong>
           <span>{confirmationFeedback === 'success'
-            ? demoMode ? 'Registrada na prévia desta sessão. Você pode consultar as obrigações ou abrir o Excel.' : 'Salva no painel. Você pode consultar as obrigações ou abrir o Excel.'
+            ? items.length > 0
+              ? `Obrigação salva. O próximo documento já está aberto; restam ${items.length} para conferir. As confirmadas podem ser baixadas juntas em um único Excel.`
+              : `Fila concluída. ${confirmedCount} obrigações confirmadas estão disponíveis para exportação em uma única planilha.`
             : 'Atualize a fila antes de tentar novamente. Se o servidor já concluiu, o item sairá da revisão sem criar uma segunda obrigação.'}</span>
         </div>
         <div className="review-result-actions">
           {confirmationFeedback === 'success' ? <>
-            <button className="button button-secondary button-small" type="button" onClick={onOpenObligations}>Ver obrigações</button>
-            <button className="button button-primary button-small" type="button" onClick={onOpenReports}>Exportar para Excel</button>
+            {items.length > 0 && <button className="button button-secondary button-small" type="button" onClick={() => setConfirmationFeedback(null)}>Continuar revisão</button>}
+            <button className="button button-primary button-small" type="button" onClick={onOpenReports}>{items.length > 0 ? 'Excel das confirmadas' : 'Baixar Excel do lote'}</button>
           </> : <button className="button button-secondary button-small" type="button" onClick={async () => {
             await onRefresh()
             setConfirmationFeedback(null)
@@ -1016,7 +1001,7 @@ function ReviewPage({ items, onConfirm, onOpenReports, onOpenObligations, onRefr
         ? <div className="panel empty-review"><CheckCircle2 size={28} /><h2>Fila conferida</h2><p>Não há documentos aguardando revisão nesta prévia.</p></div>
         : <div className="review-workspace">
           <div className="panel review-queue">
-            <div className="panel-header"><div><h2>Fila de revisão</h2><p>Escolha um documento para conferir</p></div><span className="small-count">{items.length}</span></div>
+            <div className="panel-header"><div><h2>Fila de revisão</h2><p>Confirme um por vez; o seguinte abre automaticamente</p></div><span className="small-count">{items.length}</span></div>
             {items.map((item) => <button key={item.id} className={`queue-item ${selected === item.id ? 'selected' : ''}`} onClick={() => {
               setSelected(item.id)
               setConfirmationFeedback(null)
@@ -1051,34 +1036,44 @@ function ReviewPage({ items, onConfirm, onOpenReports, onOpenObligations, onRefr
             </div>
             {activeFields && <section className="review-installments" aria-labelledby="review-installments-title">
               <div className="review-installments-heading">
-                <div><h3 id="review-installments-title">Vencimentos e parcelas</h3><p>Confira cada vencimento e valor antes de confirmar.</p></div>
-                <button className="button button-secondary button-small" type="button" onClick={addInstallment}><Plus size={14} />Adicionar parcela</button>
+                <div><h3 id="review-installments-title">Vencimentos</h3><p>{activeInstallmentCount === 1 ? 'Confira o vencimento e o valor total do documento.' : 'Confira o valor e o vencimento de cada cobrança.'}</p></div>
+                <button className="button button-secondary button-small" type="button" onClick={addInstallment}><Plus size={14} />Adicionar vencimento</button>
               </div>
               <div className="review-installment-list">
                 {activeFields.installments.map((installment, index) => {
-                  const rowLabel = `Parcela ${index + 1}`
+                  const isSingleCharge = activeInstallmentCount === 1
+                  const rowLabel = isSingleCharge ? 'Cobrança única' : `Vencimento ${index + 1}`
+                  const dueDateLabel = isSingleCharge ? 'Vencimento' : `Data do vencimento ${index + 1}`
+                  const isFiscalInvoice = /^(NF-e|NFS-e|DANFE)/i.test(activeItem.kindLabel)
+                  const amountLabel = isSingleCharge
+                    ? isFiscalInvoice ? 'Valor total da NF' : 'Valor total do documento'
+                    : `Valor do vencimento ${index + 1}`
                   const amountValid = parseEditableAmount(installment.amount) !== null
                   return <fieldset className="review-installment" key={`${activeItem.id}-installment-${index}`}>
-                    <legend>{rowLabel} de {activeFields.installments.length}</legend>
-                    <ReviewField label={`${rowLabel} — Identificação`} value={installment.installmentNumber} type="text" onChange={(value) => updateInstallment(index, 'installmentNumber', value)} state="Conferir no documento" />
-                    <ReviewField label={`${rowLabel} — Vencimento`} value={installment.dueDate} type="date" onChange={(value) => updateInstallment(index, 'dueDate', value)} state={installment.dueDate ? 'Conferir' : 'Necessário'} missing={!installment.dueDate} />
-                    <ReviewField label={`${rowLabel} — Valor`} value={installment.amount} type="text" inputMode="decimal" placeholder="0,00" onChange={(value) => updateInstallment(index, 'amount', value)} state={amountValid ? 'Conferir' : 'Necessário'} missing={!amountValid} />
+                    <legend>{isSingleCharge ? rowLabel : `${rowLabel} de ${activeFields.installments.length}`}</legend>
+                    <ReviewField label={dueDateLabel} value={installment.dueDate} type="date" onChange={(value) => updateInstallment(index, 'dueDate', value)} state={installment.dueDate ? 'Conferir' : 'Necessário'} missing={!installment.dueDate} />
+                    <ReviewField label={amountLabel} value={installment.amount} type="text" inputMode="decimal" placeholder="0,00" onChange={(value) => updateInstallment(index, 'amount', value)} state={amountValid ? 'Conferir' : 'Necessário'} missing={!amountValid} />
                     <button className="icon-button installment-remove" type="button" onClick={() => removeInstallment(index)} disabled={activeFields.installments.length < 2} aria-label={`Remover ${rowLabel.toLocaleLowerCase('pt-BR')}`}><Trash2 size={15} /></button>
                   </fieldset>
                 })}
               </div>
-              <div className="review-installments-total"><span>Total das parcelas · {activeFields.installments.length}</span><strong>{formatMoney(parsedTotal)}</strong></div>
-              {sourceInstallmentTotalDiffers && <div className="review-warning installment-total-warning"><AlertCircle size={16} /><span>A soma das parcelas difere do total identificado no XML. Confira o documento antes de confirmar.</span></div>}
+              <div className="review-installments-total"><span>{activeInstallmentCount === 1 ? 'Valor total do documento' : `Soma dos vencimentos · ${activeFields.installments.length}`}</span><strong>{formatMoney(parsedTotal)}</strong></div>
+              {sourceInstallmentTotalDiffers && <div className="review-warning installment-total-warning"><AlertCircle size={16} /><span>A soma dos vencimentos difere do total identificado no XML. Confira o documento antes de confirmar.</span></div>}
             </section>}
             {canConfirm
-              ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, revise o fornecedor, o vencimento e o valor de cada parcela.</span></div>
+              ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, confira o fornecedor, o vencimento e {activeInstallmentCount === 1 ? 'o valor total do documento' : 'o valor de cada vencimento'}.</span></div>
               : <div className="review-warning" role="alert"><AlertCircle size={17} /><span><strong>Para confirmar, complete:</strong> {confirmationBlockers.join(', ')}. Pedido, número do documento e data de emissão podem ficar em branco.</span></div>}
             <div className="review-actions"><button className="button button-primary" disabled={!canConfirm || saving} onClick={async () => {
               if (!activeFields) return
               setConfirmationFeedback(null)
               setSaving(true)
               try {
-                setConfirmationFeedback(await onConfirm(activeItem, activeFields) ? 'success' : 'error')
+                const confirmed = await onConfirm(activeItem, activeFields)
+                if (confirmed) {
+                  const nextItem = items.find((item) => item.id !== activeItem.id)
+                  setSelected(nextItem?.id ?? '')
+                }
+                setConfirmationFeedback(confirmed ? 'success' : 'error')
               } catch {
                 setConfirmationFeedback('error')
               } finally {
@@ -1124,10 +1119,10 @@ function ObligationsPage({ title, obligations, dueSoonDays, filter, onFilter, on
       <div className="page-heading"><div><div className="eyebrow">CONTAS A PAGAR</div><h1>{title}</h1><p>Consulte títulos, boletos, parcelas e situação de pagamento.</p></div><button className="button button-primary" onClick={onImport}><FileInput size={17} />Importar documentos</button></div>
       <div className="panel list-panel">
         <div className="list-toolbar"><div className="filter-tabs">{filterOptions.map((option) => <button key={option.id} className={filter === option.id ? 'selected' : ''} onClick={() => onFilter(option.id)}>{option.label}</button>)}</div><button className="select-button"><Filter size={15} />Filtros <ChevronDown size={14} /></button></div>
-        <div className="table-wrap"><table className="data-table obligations-table"><thead><tr><th>Fornecedor / documento</th><th>Pedido</th><th>Parcela</th><th>Vencimento</th><th>Valor</th><th>Situação</th><th>Ação</th></tr></thead>
-          <tbody>{rows.length === 0 ? <tr><td className="empty-cell" colSpan={7}>Nenhuma obrigação neste filtro.</td></tr> : rows.map(({ obligation, installment }) => {
+        <div className="table-wrap"><table className="data-table obligations-table"><thead><tr><th>Fornecedor / documento</th><th>Pedido</th><th>Vencimento</th><th>Valor</th><th>Situação</th><th>Ação</th></tr></thead>
+          <tbody>{rows.length === 0 ? <tr><td className="empty-cell" colSpan={6}>Nenhuma obrigação neste filtro.</td></tr> : rows.map(({ obligation, installment }) => {
             const status = statusFor(installment, dueSoonDays)
-            return <tr key={`${obligation.id}-${installment.id}`}><td><div className="supplier-cell"><span className="supplier-avatar">{obligation.supplier.charAt(0)}</span><div><strong>{obligation.supplier}</strong><span>{obligation.documentNumber ?? 'Sem número documental'}</span></div></div></td><td>{obligation.orderNumber ?? '—'}</td><td>{installment.id}</td><td>{formatDate(installment.dueDate)}</td><td className="money-cell">{formatMoney(installment.amountCents)}</td><td><span className={`status-pill ${status.tone}`}><i />{status.label}</span></td><td>{installment.status === 'open' ? <button className="text-button" onClick={() => onMarkPaid(obligation.id, installment.id)}>Marcar paga</button> : <span className="paid-check"><CheckCircle2 size={15} />Concluída</span>}</td></tr>
+            return <tr key={`${obligation.id}-${installment.id}`}><td><div className="supplier-cell"><span className="supplier-avatar">{obligation.supplier.charAt(0)}</span><div><strong>{obligation.supplier}</strong><span>{obligation.documentNumber ?? 'Sem número documental'}</span></div></div></td><td>{obligation.orderNumber ?? '—'}</td><td>{formatDate(installment.dueDate)}</td><td className="money-cell">{formatMoney(installment.amountCents)}</td><td><span className={`status-pill ${status.tone}`}><i />{status.label}</span></td><td>{installment.status === 'open' ? <button className="text-button" onClick={() => onMarkPaid(obligation.id, installment.id)}>Marcar paga</button> : <span className="paid-check"><CheckCircle2 size={15} />Concluída</span>}</td></tr>
           })}</tbody></table></div>
         <div className="table-footer"><span>Exibindo {rows.length} parcelas demonstrativas</span><span>Atualizado agora · prévia</span></div>
       </div>
@@ -1135,17 +1130,25 @@ function ObligationsPage({ title, obligations, dueSoonDays, filter, onFilter, on
   )
 }
 
+function formatExcelPreviewDate(value: string): string {
+  if (!value) return '—'
+  return formatDate(value)
+}
+
 function ReportsPage({ obligations, dueSoonDays, onToast }: { obligations: ObligationRecord[]; dueSoonDays: number; onToast: (message: string) => void }) {
   const [from, setFrom] = useState('')
   const [through, setThrough] = useState('')
   const [dateField, setDateField] = useState<'dueDate' | 'issueDate'>('dueDate')
   const [working, setWorking] = useState(false)
+  const rangeIsValid = !from || !through || from <= through
   const exportRows = buildExportRows(obligations, { from: from || null, through: through || null, dateField })
+  const previewRows = exportRows.slice(0, 5)
   const handleExport = async () => {
+    if (!rangeIsValid || exportRows.length === 0) return
     try {
       setWorking(true)
       await downloadExcel(exportRows, { today, dueSoonDays })
-      onToast(`${exportRows.length} linhas exportadas para Excel.`)
+      onToast(`${exportRows.length} linhas exportadas em uma planilha Excel.`)
     } catch {
       onToast('Não foi possível gerar o Excel nesta prévia.')
     } finally {
@@ -1154,16 +1157,29 @@ function ReportsPage({ obligations, dueSoonDays, onToast }: { obligations: Oblig
   }
   return (
     <>
-      <div className="page-heading"><div><div className="eyebrow">DADOS PARA ANÁLISE</div><h1>Relatórios e Excel</h1><p>Selecione um intervalo e gere uma planilha formatada para conferência.</p></div></div>
-      <div className="reports-layout"><section className="panel report-filters"><div className="panel-kicker">CONFIGURAR EXPORTAÇÃO</div><h2>Escolha o período</h2><p>O filtro é aplicado à data de vencimento ou de emissão.</p>
+      <div className="page-heading"><div><div className="eyebrow">DADOS PARA ANÁLISE</div><h1>Relatórios e Excel</h1><p>Exporte várias obrigações confirmadas em um único arquivo. Sem datas, entram todas.</p></div></div>
+      <div className="reports-layout"><section className="panel report-filters"><div className="panel-kicker">CONFIGURAR EXPORTAÇÃO</div><h2>Escolha o período</h2><p>O intervalo filtra por vencimento ou emissão. Deixe as datas em branco para incluir tudo que já foi confirmado.</p>
         <div className="field-row"><label className="form-field"><span>Data inicial</span><input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label><label className="form-field"><span>Data final</span><input type="date" value={through} onChange={(event) => setThrough(event.target.value)} /></label></div>
+        {!rangeIsValid && <div className="review-warning export-range-warning" role="alert"><AlertCircle size={16} /><span>A data inicial precisa ser anterior ou igual à data final.</span></div>}
         <label className="form-field"><span>Filtrar por</span><select value={dateField} onChange={(event) => setDateField(event.target.value as 'dueDate' | 'issueDate')}><option value="dueDate">Data de vencimento</option><option value="issueDate">Data de emissão</option></select></label>
-        <button className="button button-primary full-button" onClick={handleExport} disabled={working}><Download size={17} />{working ? 'Gerando Excel…' : 'Baixar planilha Excel'}</button>
+        <button className="button button-primary full-button" onClick={handleExport} disabled={working || !rangeIsValid || exportRows.length === 0}><Download size={17} />{working ? 'Gerando Excel…' : `Baixar Excel · ${exportRows.length} linhas`}</button>
+        {exportRows.length === 0 && <p className="export-empty-hint">Não há obrigações confirmadas neste período. Confirme documentos na fila para criar o relatório.</p>}
       </section>
-      <section className="panel report-preview"><div className="panel-header"><div><div className="panel-kicker">PRÉVIA DO ARQUIVO</div><h2>O que vai na planilha</h2><p>{exportRows.length} linha{exportRows.length === 1 ? '' : 's'} encontrada{exportRows.length === 1 ? '' : 's'}</p></div><span className="excel-mark">XLSX</span></div>
-        <div className="export-columns">{['Fornecedor', 'Documento', 'Pedido', 'Parcela', 'Emissão', 'Vencimento', 'Valor', 'Situação', 'Pagamento'].map((column, index) => <div className="export-column" key={column}><span>{String(index + 1).padStart(2, '0')}</span>{column}</div>)}</div>
+      <section className="panel report-preview"><div className="panel-header"><div><div className="panel-kicker">PRÉVIA DO ARQUIVO</div><h2>Uma planilha, vários documentos</h2><p>{exportRows.length} linha{exportRows.length === 1 ? '' : 's'} · uma linha por vencimento</p></div><span className="excel-mark">XLSX</span></div>
+        <div className="export-columns">{['Fornecedor', 'Documento', 'Pedido', 'Emissão', 'Vencimento', 'Valor', 'Situação', 'Pagamento'].map((column, index) => <div className="export-column" key={column}><span>{String(index + 1).padStart(2, '0')}</span>{column}</div>)}</div>
+        {previewRows.length > 0 ? <div className="excel-preview-scroll"><table className="excel-preview-table" aria-label="Prévia das linhas da exportação"><thead><tr><th>Fornecedor</th><th>Documento</th><th>Vencimento</th><th>Valor</th><th>Situação</th></tr></thead><tbody>{previewRows.map((row, index) => {
+          const previewStatus = row.status === 'Paga' || row.status === 'Cancelada'
+            ? row.status
+            : row.dueDate && row.dueDate < today
+              ? 'Vencida'
+              : row.dueDate && row.dueDate <= relativeDate(dueSoonDays)
+                ? 'Vence em breve'
+                : 'Em aberto'
+          const statusClass = previewStatus.toLocaleLowerCase('pt-BR').replace(/ /g, '-')
+          return <tr key={row.documentNumber + '-' + row.dueDate + '-' + index}><td>{row.supplier}</td><td>{row.documentNumber || '—'}</td><td>{formatExcelPreviewDate(row.dueDate)}</td><td>{formatMoney(row.amountCents)}</td><td><span className={'export-preview-status ' + statusClass}>{previewStatus}</span></td></tr>
+        })}</tbody></table>{exportRows.length > previewRows.length && <small className="excel-preview-more">+ {exportRows.length - previewRows.length} linhas no arquivo completo</small>}</div> : <div className="excel-preview-empty">As linhas das obrigações confirmadas aparecerão aqui antes do download.</div>}
         <div className="export-color-legend"><span><i className="legend-red" />Vencida</span><span><i className="legend-amber" />Vence em breve</span><span><i className="legend-green" />Paga</span></div>
-        <div className="export-footnote"><ShieldCheck size={16} />As cores também terão o texto da situação para facilitar a leitura.</div>
+        <div className="export-footnote"><ShieldCheck size={16} /><span>As cores também terão o texto da situação. Em cobrança única, o valor é o total do documento; em vários vencimentos, cada linha mostra o valor daquele vencimento.</span></div>
       </section></div>
     </>
   )
