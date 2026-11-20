@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "predev": "node scripts/prepare-tesseract-assets.mjs",
     "build": "tsc -b && vite build",
+    "prebuild": "node scripts/prepare-tesseract-assets.mjs",
     "lint": "oxlint src",
     "test": "vitest run",
     "test:ocr:poc": "vitest run --reporter=verbose qa/tesseract-por-poc.test.ts",

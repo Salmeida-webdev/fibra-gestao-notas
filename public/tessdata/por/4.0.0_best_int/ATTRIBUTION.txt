@@ -1,0 +1,7 @@
+Portuguese traineddata for Tesseract.js
+Package: @tesseract.js-data/por 1.0.0
+Authors/contributors: Balearica, Jerome Wu, and contributors
+License identifier: MIT
+Upstream: https://github.com/naptha/tessdata
+
+The package metadata declares MIT licensing. This traineddata file is distributed separately from the Tesseract.js source and core.

@@ -100,6 +100,7 @@ describe('FIBRA dashboard preview', () => {
       .replace('PED-SINT-20', 'PED-LOTE-B')
     const { container } = render(<App />)
     await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+    expect(screen.getByText(/segure Ctrl para selecionar vários arquivos/i)).toBeDefined()
     const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!
     await user.upload(fileInput, [
       syntheticFile('lote-a.xml', 'text/xml', firstXml),
@@ -167,6 +168,29 @@ describe('FIBRA dashboard preview', () => {
     expect(await screen.findByText('Obrigação confirmada')).toBeDefined()
     await user.click(screen.getByRole('button', { name: 'Excel das confirmadas' }))
     expect(await screen.findByRole('heading', { name: 'Relatórios e Excel' })).toBeDefined()
+  })
+
+  it('allows the reviewer to enter only a missing total while keeping due date as required', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+    await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    const xmlWithoutAmounts = syntheticXml
+      .replace('<vNF>249.90</vNF>', '')
+      .replace('<vDup>249.90</vDup>', '')
+    await user.upload(fileInput, syntheticFile('total-a-conferir.xml', 'text/xml', xmlWithoutAmounts))
+    await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
+    await user.click(await screen.findByRole('button', { name: /total-a-conferir.xml/i }))
+
+    expect((screen.getByLabelText('Vencimento') as HTMLInputElement).value).toBe('2026-12-02')
+    expect(screen.queryByLabelText(/Identificação|Parcela/i)).toBeNull()
+    const confirmButton = screen.getByRole('button', { name: /Confirmar e incluir na prévia/i }) as HTMLButtonElement
+    expect(confirmButton.disabled).toBe(true)
+
+    await user.type(screen.getByLabelText('Valor total da NF'), '249,90')
+    expect(confirmButton.disabled).toBe(false)
+    await user.click(confirmButton)
+    expect(await screen.findByText(/Obrigação adicionada à prévia desta sessão/i)).toBeDefined()
   })
 
 })

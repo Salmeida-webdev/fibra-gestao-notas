@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { LLAMA_EXTRACT_CONFIGURATION } from './llama-config.ts'
 
 type Json = Record<string, unknown>
 type RefKind = 'document_number' | 'order_reference' | 'service_period' | 'our_number' | 'payment_line'
@@ -13,69 +14,6 @@ const ALLOWED_ORIGINS = new Set([
 const MAX_FILE_BYTES = 50 * 1024 * 1024
 const MAX_PAGES = 500
 const LLAMA_API = 'https://api.cloud.llamaindex.ai'
-
-const refSchema = {
-  type: 'object',
-  properties: {
-    kind: { type: 'string', enum: ['document_number', 'order_reference', 'service_period', 'our_number', 'payment_line'] },
-    value: { anyOf: [{ type: 'string' }, { type: 'null' }] },
-    explicitly_labelled: { type: 'boolean' },
-    legible: { type: 'boolean' },
-    unique_on_page: { type: 'boolean' },
-  },
-  required: ['kind', 'value', 'explicitly_labelled', 'legible', 'unique_on_page'],
-}
-const nullableRef = { anyOf: [refSchema, { type: 'null' }] }
-const nullableString = { anyOf: [{ type: 'string' }, { type: 'null' }] }
-const dataSchema = {
-  type: 'object',
-  properties: {
-    pages: {
-      type: 'array',
-      description: 'One record per page; never turn support/measurement pages into payable titles.',
-      items: {
-        type: 'object',
-        properties: {
-          page_number: { type: 'integer', description: 'One-based original PDF page number.' },
-          role: { type: 'string', enum: ['financial_title', 'payment_slip', 'continuation', 'support', 'unknown'] },
-          document_kind: { type: 'string', enum: ['nfe', 'nfse', 'cte', 'invoice', 'payment_slip', 'unknown'] },
-          supplier: nullableString,
-          document_number: nullableString,
-          order_number: nullableString,
-          issue_date: nullableString,
-          due_date: nullableString,
-          total_amount: nullableString,
-          installment_number: nullableString,
-          installments: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                installment_number: nullableString,
-                due_date: nullableString,
-                amount: nullableString,
-              },
-              required: ['installment_number', 'due_date', 'amount'],
-            },
-          },
-          document_number_evidence: nullableRef,
-          linked_reference: nullableRef,
-          order_reference: nullableRef,
-          service_period: nullableRef,
-          our_number: nullableRef,
-          payment_line: nullableRef,
-        },
-        required: [
-          'page_number', 'role', 'document_kind', 'supplier', 'document_number',
-          'order_number', 'issue_date', 'due_date', 'total_amount', 'installment_number',
-          'installments', 'document_number_evidence', 'linked_reference',
-          'order_reference', 'service_period', 'our_number', 'payment_line',
-        ],
-      },
-    },
-  },
-  required: ['pages'],
-}
 
 function corsHeaders(origin: string | null): Record<string, string> {
   const allowed = origin && (ALLOWED_ORIGINS.has(origin)
@@ -279,15 +217,7 @@ async function startJob(input: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       file_input: fileId,
-      configuration: {
-        data_schema: dataSchema,
-        extraction_target: 'per_doc',
-        tier: 'cost_effective',
-        version: '2.5',
-        cite_sources: false,
-        confidence_scores: false,
-        system_prompt: 'Leia documentos financeiros brasileiros página por página. Extraia apenas dados visíveis e não invente campos. Classifique títulos financeiros, boletos, continuações e páginas de apoio. Não crie cobrança a partir de boletim/extrato de medição. Só indique vínculo entre páginas se uma referência explícita, legível e única estiver presente; não vincule por proximidade, fornecedor, valor ou vencimento. Mantenha valores como aparecem, datas em YYYY-MM-DD quando legíveis e liste todas as parcelas documentadas. Não calcule confiança subjetiva. Saída deve conter apenas os campos do esquema, sem texto OCR corrido.',
-      },
+      configuration: LLAMA_EXTRACT_CONFIGURATION,
     }),
   })
   if (!created.ok) {

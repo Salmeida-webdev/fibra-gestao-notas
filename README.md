@@ -7,19 +7,21 @@ Painel web para revisar e acompanhar notas fiscais, faturas, boletos e venciment
 - Dashboard com obrigações em aberto, vencidas, próximas do vencimento, aguardando revisão e documentos recebidos no mês.
 - Importação de XML fiscal no navegador, com campos estruturados.
 - Upload privado de PDF e imagem para extração pelo LlamaParse.
+- Em NFS-e sem total, tentativa complementar de OCR local no navegador para o rótulo explícito “Valor líquido da NFS-e”; o valor sugerido fica marcado para conferência.
 - Revisão humana dos campos, parcelas e páginas de origem antes de criar uma obrigação.
 - Vínculos entre título, boleto, continuação e apoio somente quando há referência explícita, legível e única. Página de apoio não cria cobrança.
 - Registro de pagamento por parcela e janela configurável de alerta.
 - Exportação Excel com intervalo de datas, valores e sinalização visual.
 - Autenticação Supabase sem cadastro público e isolamento por organização via RLS.
 
-A leitura automática é uma proposta para revisão. Não existe garantia de extração perfeita para qualquer documento; documentos ilegíveis ou sem evidência suficiente permanecem para preenchimento/conferência manual.
+A leitura automática é uma proposta para revisão. O fallback local cobre apenas um padrão específico de NFS-e e não garante extração perfeita para qualquer documento; arquivos ilegíveis ou sem evidência suficiente permanecem para preenchimento/conferência manual.
 
 ## Stack e arquitetura
 
 - React, TypeScript e Vite; hospedagem estática no Netlify.
 - Supabase Auth, Postgres com RLS e Storage privado.
 - Edge Function Supabase autenticada para falar com a API LlamaParse. A chave do provedor nunca vai ao navegador.
+- Tesseract.js roda somente quando uma página classificada como NFS-e está sem total. O worker, o núcleo OCR e o modelo em português são copiados de dependências npm fixadas durante `npm run dev` e `npm run build`, servidos pelo próprio app e processados no navegador. O fallback aceita apenas um valor único, alinhado ao rótulo e com confiança mínima; sem evidência suficiente, o campo continua pendente.
 - XML é lido localmente. PDF e imagem são enviados ao Supabase e, após uma ação do usuário, processados uma vez pelo LlamaParse em tier `cost_effective`.
 - Nenhuma Netlify Function é necessária no fluxo planejado; isso mantém o processamento fora do consumo mensal da hospedagem Netlify.
 

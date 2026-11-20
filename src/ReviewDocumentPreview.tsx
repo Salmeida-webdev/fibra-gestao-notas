@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 interface ReviewDocumentPreviewProps {
   sourceUrl?: string | null
@@ -20,11 +20,11 @@ export function ReviewDocumentPreview({ sourceUrl, fileName, pageNumbers }: Revi
   const format = documentFormat(fileName)
   const pageKey = uniquePages(pageNumbers).join(',')
   const pages = pageKey ? pageKey.split(',').map(Number) : [1]
-  const [selectedPage, setSelectedPage] = useState(pages[0])
-
-  useEffect(() => {
-    setSelectedPage(pages[0])
-  }, [sourceUrl, fileName, pageKey])
+  const selectionKey = `${sourceUrl ?? ''}|${fileName}|${pageKey}`
+  const [selection, setSelection] = useState<{ key: string; page: number } | null>(null)
+  const selectedPage = selection?.key === selectionKey && pages.includes(selection.page)
+    ? selection.page
+    : pages[0]
 
   let previewUrl = ''
   if (sourceUrl && format === 'pdf') {
@@ -49,7 +49,7 @@ export function ReviewDocumentPreview({ sourceUrl, fileName, pageNumbers }: Revi
           type="button"
           aria-label={`Mostrar página ${page}`}
           aria-pressed={selectedPage === page}
-          onClick={() => setSelectedPage(page)}
+          onClick={() => setSelection({ key: selectionKey, page })}
         >Página {page}</button>)}
       </nav>}
       <div className="review-document-preview-stage">
