@@ -17,6 +17,8 @@ export interface LlamaReference {
 
 export interface LlamaPageExtraction {
   page_number: number
+  ocr_omitted?: boolean
+  total_amount_source?: 'local_tesseract_nfse_net_amount'
   role: 'financial_title' | 'payment_slip' | 'continuation' | 'support' | 'unknown'
   document_kind?: DocumentKind | null
   supplier?: string | null
@@ -171,9 +173,24 @@ export function groupLlamaPages(input: {
     const supportingSlips = sourcePageData.filter((item) => item.page.role === 'payment_slip').map((item) => item.page)
     const primaryInstallments = normalizedInstallments(primary)
     const linkedSlipInstallments = supportingSlips.flatMap(normalizedInstallments)
-    const installments = primaryInstallments.length
+    const ownTotal = cents(primary.total_amount)
+    const completeSlips = linkedSlipInstallments.length > 1 && linkedSlipInstallments.every(
+      (item) => item.due_date !== null && item.amount_cents !== null,
+    )
+    const slipsSum = completeSlips
+      ? linkedSlipInstallments.reduce((sum, item) => sum + (item.amount_cents ?? 0), 0)
+      : null
+    const canUseMultipleSlips = !primary.installments?.length && completeSlips && ownTotal !== null && slipsSum === ownTotal
+    const primaryOnly = primaryInstallments[0]
+    const slipOnly = linkedSlipInstallments[0]
+    const singleAmountConflict = primaryInstallments.length === 1 && linkedSlipInstallments.length === 1 &&
+      primaryOnly.amount_cents !== null && slipOnly.amount_cents !== null && primaryOnly.amount_cents !== slipOnly.amount_cents
+    const singleDateConflict = primaryInstallments.length === 1 && linkedSlipInstallments.length === 1 &&
+      primaryOnly.due_date !== null && slipOnly.due_date !== null && primaryOnly.due_date !== slipOnly.due_date
+    const canMergeSingle = primaryInstallments.length === 1 && linkedSlipInstallments.length === 1 && !singleAmountConflict && !singleDateConflict
+    const installments = canUseMultipleSlips ? linkedSlipInstallments : primaryInstallments.length
       ? primaryInstallments.map((item, index) => {
-        const linked = linkedSlipInstallments[index]
+        const linked = canMergeSingle ? linkedSlipInstallments[index] : undefined
         return {
           installment_number: item.installment_number ?? linked?.installment_number ?? null,
           due_date: item.due_date ?? linked?.due_date ?? null,
@@ -181,11 +198,15 @@ export function groupLlamaPages(input: {
         }
       })
       : linkedSlipInstallments
-    const ownTotal = cents(primary.total_amount)
     const derivedTotal = installments.length && installments.every((item) => item.amount_cents !== null)
       ? installments.reduce((sum, item) => sum + (item.amount_cents ?? 0), 0)
       : null
     const warningSet = new Set<string>()
+    if (sourcePageData.some((item) => item.page.ocr_omitted)) warningSet.add('OCR_PAGE_MISSING')
+    if (sourcePageData.some((item) => item.page.total_amount_source === 'local_tesseract_nfse_net_amount')) {
+      warningSet.add('TOTAL_SUGGESTED_BY_LOCAL_OCR')
+    }
+    if ((linkedSlipInstallments.length > 1 && !canUseMultipleSlips) || singleAmountConflict || singleDateConflict) warningSet.add('LINKED_SLIP_INSTALLMENTS_NEED_REVIEW')
     if (!cleanText(primary.supplier)) warningSet.add('SUPPLIER_NOT_DETECTED')
     if (!cleanText(primary.document_number)) warningSet.add('DOCUMENT_NUMBER_NOT_DETECTED')
     if (!cleanDate(primary.issue_date)) warningSet.add('ISSUE_DATE_NOT_DETECTED')
@@ -267,7 +288,13 @@ export function candidateToReviewDraft(
     candidateIndex,
     fileName,
     kindLabel,
-    issue: candidate.warnings.length ? 'Confira os campos e vínculos sinalizados' : 'Confirme os dados extraídos',
+    issue: candidate.warnings.includes('OCR_PAGE_MISSING')
+      ? 'Esta página não foi devolvida pela leitura automática. Abra o original e confira os dados.'
+      : candidate.warnings.includes('TOTAL_SUGGESTED_BY_LOCAL_OCR')
+      ? 'O valor da NFS-e foi sugerido pelo OCR local. Confira o valor no documento antes de confirmar.'
+      : candidate.warnings.includes('LINKED_SLIP_INSTALLMENTS_NEED_REVIEW')
+      ? 'Confira os valores e vencimentos dos boletos vinculados; há divergências ou parcelas que precisam de revisão.'
+      : candidate.warnings.length ? 'Confira os campos e vínculos sinalizados' : 'Confirme os dados extraídos',
     supplier: candidate.supplier,
     documentNumber: candidate.document_number,
     orderNumber: candidate.order_number,

@@ -25,9 +25,14 @@ dist-ssr
 *.sqlite3
 por.traineddata
 
+# Tesseract runtime files are generated from locked npm packages
+/public/tesseract/
+/public/tessdata/por/4.0.0_best_int/por.traineddata.gz
+
 # Local/private QA material
 qa/private*
 qa/LEITURA_BASELINE.md
+qa/__pycache__/
 
 # Editor directories and files
 .vscode/*

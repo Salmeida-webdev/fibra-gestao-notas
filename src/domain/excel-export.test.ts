@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { buildExportRows, createExcelWorkbook } from './excel-export'
+import { describe, expect, it, vi } from 'vitest'
+import { buildExportRows, createExcelWorkbook, downloadExcel } from './excel-export'
 import type { ObligationRecord } from './types'
 
 const obligations: ObligationRecord[] = [{
@@ -52,5 +52,31 @@ describe('Excel export', () => {
     expect(sheet?.getRow(1).values).not.toContain('Parcela')
     expect(sheet?.getRow(4).getCell('supplier').value).toBe('Outro fornecedor sintético')
   })
+
+  it('keeps the workbook URL alive briefly after starting the browser download', async () => {
+    const createUrl = vi.fn(() => 'blob:synthetic-workbook')
+    const revokeUrl = vi.fn()
+    const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+    const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeUrl })
+    try {
+      await downloadExcel(buildExportRows(obligations, { from: null, through: null, dateField: 'dueDate' }), {
+        today: '2026-11-15', dueSoonDays: 7,
+      }, 'relatorio-sintetico.xlsx')
+
+      expect(click).toHaveBeenCalledOnce()
+      expect(revokeUrl).not.toHaveBeenCalled()
+      await new Promise((resolve) => window.setTimeout(resolve, 1_050))
+      expect(revokeUrl).toHaveBeenCalledWith('blob:synthetic-workbook')
+    } finally {
+      click.mockRestore()
+      if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate)
+      else Reflect.deleteProperty(URL, 'createObjectURL')
+      if (originalRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalRevoke)
+      else Reflect.deleteProperty(URL, 'revokeObjectURL')
+    }
+  }, 10_000)
 })
 

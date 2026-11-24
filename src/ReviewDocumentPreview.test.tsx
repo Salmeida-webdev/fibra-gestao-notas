@@ -24,4 +24,23 @@ describe('review document preview', () => {
     expect(screen.getByText('Prévia indisponível')).toBeDefined()
     expect(screen.queryByTitle(/Documento original/)).toBeNull()
   })
+
+  it('resets the page selection when the reviewer switches to another document', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<ReviewDocumentPreview
+      sourceUrl="https://storage.example.test/first.pdf"
+      fileName="primeiro-sintetico.pdf"
+      pageNumbers={[2, 3]}
+    />)
+    await user.click(screen.getByRole('button', { name: 'Mostrar página 3' }))
+    expect((screen.getByTitle('Documento original — página 3') as HTMLIFrameElement).src).toContain('#page=3')
+
+    rerender(<ReviewDocumentPreview
+      sourceUrl="https://storage.example.test/second.pdf"
+      fileName="segundo-sintetico.pdf"
+      pageNumbers={[5, 6]}
+    />)
+    expect((screen.getByTitle('Documento original — página 5') as HTMLIFrameElement).src).toContain('#page=5')
+    expect(screen.getByRole('button', { name: 'Mostrar página 5' }).getAttribute('aria-pressed')).toBe('true')
+  })
 })

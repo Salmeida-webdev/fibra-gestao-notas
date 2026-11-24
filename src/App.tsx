@@ -642,7 +642,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   const [files, setFiles] = useState<SelectedImportFile[]>([])
   const [dragging, setDragging] = useState(false)
   const [processing, setProcessing] = useState(false)
-  const [clockNow, setClockNow] = useState(Date.now())
+  const [clockNow, setClockNow] = useState(0)
   useEffect(() => {
     if (!processing) return
     const timer = window.setInterval(() => setClockNow(Date.now()), 1000)
@@ -813,6 +813,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   const activeCount = files.filter((entry) => entry.status === 'uploading' || entry.status === 'reading' || entry.status === 'saving').length
   const waitingCount = files.filter((entry) => entry.status === 'selected').length
   const processedCount = Math.max(0, files.length - waitingCount - activeCount)
+  const pendingImportCount = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review').length
 
   return (
     <>
@@ -827,7 +828,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
             event.currentTarget.value = ''
           }} />
           <div className="upload-formats"><span>PDF</span><span>XML</span><span>JPG</span><span>PNG</span><span>TIFF</span></div>
-          <small>{demoMode ? 'Prévia: XML lido no navegador; PDFs apenas avaliados quanto à camada de texto.' : 'XML é analisado localmente. PDFs e imagens são enviados ao armazenamento privado e ao LlamaParse após sua ação.'}</small>
+          <small>{demoMode ? 'Prévia: XML lido no navegador; PDFs apenas avaliados quanto à camada de texto.' : 'XML é analisado localmente. PDFs e imagens são enviados ao armazenamento privado e ao LlamaParse após sua ação.'} No computador, segure Ctrl para selecionar vários arquivos.</small>
         </div>
         <aside className="panel import-guide">
           <div className="panel-kicker">COMO FUNCIONA</div><h2>Do arquivo à conferência</h2>
@@ -836,7 +837,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
             <li><span className="step-number">2</span><div><strong>Leitura e organização</strong><p>XML é estruturado localmente; PDF e imagem passam por uma única análise LlamaParse, sem reenvio automático.</p></div></li>
             <li><span className="step-number">3</span><div><strong>Revisão antes de salvar</strong><p>Confirme os campos e vínculos. Nenhuma obrigação é criada antes da confirmação.</p></div></li>
           </ol>
-          <div className="import-note"><ShieldCheck size={17} /><span>PDFs e imagens são processados pelo serviço externo LlamaParse. Faça o envio somente para documentos autorizados; a chave da API permanece no servidor.</span></div>
+          <div className="import-note"><ShieldCheck size={17} /><span>PDFs e imagens são processados pelo serviço externo LlamaParse. Se uma NFS-e vier sem valor total, o navegador tenta uma leitura local complementar e marca a sugestão para conferência. Faça o envio somente para documentos autorizados; a chave da API permanece no servidor.</span></div>
         </aside>
       </div>
       <section className="panel selected-files">
@@ -863,7 +864,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
           <strong>{processedCount} de {files.length} arquivos processados · {activeCount} em andamento</strong>
           <span>{waitingCount > 0 ? `${waitingCount} na fila. ` : ''}Até dois PDFs/imagens são processados ao mesmo tempo; o restante aguarda a vez. O tempo e a etapa de cada arquivo aparecem na lista.</span>
         </div>}
-        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'Você pode selecionar 3 ou 4 arquivos juntos; PDFs/imagens entram em fila, com até dois em paralelo.'} Depois, confirme as obrigações e baixe um único Excel com todas as confirmadas.</span><button className="button button-primary" onClick={processFiles} disabled={processing}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : 'Enviar para leitura'} <ArrowRight size={16} /></button></div>}
+        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'Selecione 3 ou 4 arquivos juntos; PDFs/imagens entram na fila, com até dois em paralelo.'} Confirme as obrigações e baixe um único Excel com todas as confirmadas.</span><button className="button button-primary" onClick={processFiles} disabled={processing || (!demoMode && pendingImportCount === 0)}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : `Enviar ${pendingImportCount} arquivo${pendingImportCount === 1 ? '' : 's'} para leitura`} <ArrowRight size={16} /></button></div>}
       </section>
     </>
   )

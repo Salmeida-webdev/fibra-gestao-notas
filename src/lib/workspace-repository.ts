@@ -1,5 +1,7 @@
 import { parseMoneyCents } from '../domain/money'
+import { reconcileOcrPages } from '../domain/ocr-page-coverage'
 import { candidateToReviewDraft, groupLlamaPages, type LlamaPageExtraction, type StoredReviewCandidate } from '../domain/llama-adapter'
+import { recoverMissingNfseTotals } from '../domain/nfse-ocr-browser'
 import type { InstallmentRecord, ObligationRecord, ReviewDraft, ReviewedFieldValues } from '../domain/types'
 import { supabase } from './supabase'
 
@@ -15,6 +17,8 @@ type DbDocument = {
   extraction_data: { source?: string; candidates?: StoredReviewCandidate[] } | null
   document_pages?: Array<{ page_number: number; page_role: string; document_kind: string | null }>
 }
+const OCR_POLL_INTERVAL_MS = 1_000
+const OCR_MAX_POLL_ATTEMPTS = 250
 export type WorkspaceSnapshot = {
   organization: OrganizationRow
   role: string
@@ -403,6 +407,23 @@ export async function uploadAndProcessDocument(input: {
     }
   }
 
+  let pageCount = 1
+  try {
+    // TIFF may contain multiple frames; do not assume that it is a single page.
+    if (mimeType === 'image/tiff') throw new Error('TIFF_PAGE_COUNT_UNAVAILABLE')
+    if (mimeType === 'application/pdf') {
+      const { PDFDocument } = await import('pdf-lib')
+      pageCount = (await PDFDocument.load(await input.file.arrayBuffer())).getPageCount()
+    }
+    if (pageCount < 1 || pageCount > 500) throw new Error('OCR_PAGE_COUNT_INVALID')
+  } catch {
+    input.onProgress?.('saving')
+    return manualReviewFallback({
+      organizationId: input.organizationId, documentId, file: input.file, storagePath,
+      warning: 'PDF_PAGE_COUNT_UNAVAILABLE',
+    })
+  }
+
   const start = await db.functions.invoke('process-document', {
     body: { action: 'start', organization_id: input.organizationId, document_id: documentId },
   })
@@ -418,8 +439,8 @@ export async function uploadAndProcessDocument(input: {
   let state = start.data?.status ?? 'processing'
   let pages = start.data?.pages as LlamaPageExtraction[] | undefined
   try {
-    for (let attempt = 0; attempt < 100 && state !== 'completed' && state !== 'failed'; attempt += 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, 2500))
+    for (let attempt = 0; attempt < OCR_MAX_POLL_ATTEMPTS && state !== 'completed' && state !== 'failed'; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, OCR_POLL_INTERVAL_MS))
       const poll = await db.functions.invoke('process-document', {
         body: { action: 'poll', organization_id: input.organizationId, document_id: documentId },
       })
@@ -442,7 +463,17 @@ export async function uploadAndProcessDocument(input: {
     })
   }
   input.onProgress?.('saving')
-  const drafts = await saveOcrResult({ organizationId: input.organizationId, documentId, fileName: input.file.name, pages })
+  let reconciledPages: LlamaPageExtraction[]
+  try {
+    reconciledPages = reconcileOcrPages(pages, pageCount)
+  } catch {
+    return manualReviewFallback({
+      organizationId: input.organizationId, documentId, file: input.file, storagePath,
+      warning: 'OCR_PAGE_NUMBER_CONFLICT',
+    })
+  }
+  const completedPages = await recoverMissingNfseTotals(input.file, reconciledPages)
+  const drafts = await saveOcrResult({ organizationId: input.organizationId, documentId, fileName: input.file.name, pages: completedPages })
   const sourceUrl = await signedSourceUrl(storagePath)
   return drafts.map((draft) => ({ ...draft, source: 'ocr', sourceUrl }))
 }

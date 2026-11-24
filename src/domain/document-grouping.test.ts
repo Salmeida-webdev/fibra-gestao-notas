@@ -47,6 +47,19 @@ describe('groupDocumentPages', () => {
     expect(result.relations.find((relation) => relation.pageId === 'slip-a')?.reason).toBe('ambiguous_reference')
   })
 
+  it('does not link when two explicit references point to different titles', () => {
+    const result = groupDocumentPages([
+      page('title-a', 'financial_title', { documentNumber: reference('document_number', 'NF-001') }),
+      page('title-b', 'financial_title', { orderReference: reference('order_reference', 'PED-002') }),
+      page('slip', 'payment_slip', {
+        linkedReference: reference('document_number', 'NF-001'),
+        orderReference: reference('order_reference', 'PED-002'),
+      }),
+    ])
+    expect(result.unlinkedPaymentSlips).toEqual(['slip'])
+    expect(result.relations.find((relation) => relation.pageId === 'slip')?.reason).toBe('ambiguous_reference')
+  })
+
   it('does not link by supplier, value, due date, or page proximity', () => {
     const result = groupDocumentPages([
       page('title-a', 'financial_title', {

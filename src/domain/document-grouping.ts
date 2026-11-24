@@ -63,6 +63,7 @@ function matchUniqueGroup(
       return 0
     })
 
+  const matchingGroups = new Map<string, ReferenceKind>()
   for (const reference of references) {
     const normalized = normalizeReference(reference.value)
     if (!normalized) continue
@@ -73,12 +74,14 @@ function matchUniqueGroup(
         return isUsable(titleReference) && normalizeReference(titleReference.value) === normalized
       }),
     )
-    if (matchedGroups.length === 1) {
-      return { groupId: matchedGroups[0].id, evidenceKind: reference.kind }
-    }
     if (matchedGroups.length > 1) return { reason: 'ambiguous' }
+    if (matchedGroups.length === 1) matchingGroups.set(matchedGroups[0].id, reference.kind)
   }
-
+  if (matchingGroups.size > 1) return { reason: 'ambiguous' }
+  if (matchingGroups.size === 1) {
+    const [groupId, evidenceKind] = matchingGroups.entries().next().value!
+    return { groupId, evidenceKind }
+  }
   return { reason: 'none' }
 }
 
