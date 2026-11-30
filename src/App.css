@@ -282,6 +282,7 @@
 .review-warning svg { flex: 0 0 auto; }
 .review-warning strong { font-weight: 700; }
 .review-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 13px; }
+.review-actions-wrap { flex-wrap: wrap; justify-content: space-between; }
 .empty-review { display: flex; min-height: 250px; flex-direction: column; align-items: center; justify-content: center; color: #45936f; text-align: center; }
 .empty-review h2 { margin-top: 12px; }
 .empty-review p { margin-top: 6px; color: #8c9aa4; font-size: 10px; }
@@ -566,3 +567,4 @@
 .export-preview-status.vencida { color: #923f38; background: #fde9e7; }
 .export-preview-status.vence-em-breve { color: #805f1d; background: #fff2d2; }
 .export-preview-status.em-aberto { color: #536a7a; background: #f1f4f2; }
+

@@ -3,7 +3,7 @@ import type { User } from '@supabase/supabase-js'
 import AuthScreen, { PasswordSetupScreen } from './AuthScreen'
 import { ReviewDocumentPreview } from './ReviewDocumentPreview'
 import { supabase } from './lib/supabase'
-import { confirmReview as saveConfirmedReview, loadWorkspace, persistXmlImport, saveDueSoonDays, setInstallmentPaid, uploadAndProcessDocument, type WorkspaceSnapshot } from './lib/workspace-repository'
+import { confirmReview as saveConfirmedReview, dismissReviewAsSupport, loadWorkspace, persistXmlImport, saveDueSoonDays, setInstallmentPaid, uploadAndProcessDocument, type WorkspaceSnapshot } from './lib/workspace-repository'
 import {
   AlertCircle, ArrowRight, Bell, CalendarDays, Check, CheckCircle2,
   ChevronDown, CircleDollarSign, ClipboardCheck, CloudUpload, Download,
@@ -285,23 +285,43 @@ function App() {
       return false
     }
     try {
-      await saveConfirmedReview({
+      const obligationId = await saveConfirmedReview({
         organizationId: workspace.organization.id,
         userId: user.id,
         draft,
         fields,
       })
-      await refreshWorkspace(true)
+      setObligations((current) => [{ ...obligation, id: obligationId }, ...current])
+      setReviews((current) => current.filter((item) => item.id !== draft.id))
+      void refreshWorkspace(true)
       showToast('Obrigação confirmada e salva.')
       return true
     } catch {
-      const refreshed = await refreshWorkspace(true)
-      const candidateStillPending = refreshed?.reviews.some((item) => item.id === draft.id)
-      if (refreshed && !candidateStillPending) {
-        showToast('A revisão foi resolvida no servidor. Confira em Obrigações antes de repetir.')
-        return true
-      }
-      showToast('Não foi possível confirmar o resultado. Atualize a fila antes de tentar novamente.')
+      void refreshWorkspace(true)
+      showToast('A confirmação não retornou a tempo ou falhou. Atualize a fila antes de tentar novamente; o sistema impede confirmar o mesmo documento duas vezes.')
+      return false
+    }
+  }
+
+  const dismissReview = async (draft: ReviewDraft): Promise<boolean> => {
+    if (demoMode) {
+      setReviews((current) => current.filter((item) => item.id !== draft.id))
+      showToast('Documento de apoio retirado da revisão nesta prévia.')
+      return true
+    }
+    if (!user || !workspace) {
+      showToast('Sua sessão expirou. Entre novamente antes de atualizar a revisão.')
+      return false
+    }
+    try {
+      await dismissReviewAsSupport({ organizationId: workspace.organization.id, draft })
+      setReviews((current) => current.filter((item) => item.id !== draft.id))
+      void refreshWorkspace(true)
+      showToast('Documento marcado como informação do fornecedor. Nenhuma obrigação foi criada.')
+      return true
+    } catch {
+      void refreshWorkspace(true)
+      showToast('Não foi possível retirar o arquivo. Atualize a fila e tente novamente.')
       return false
     }
   }
@@ -459,6 +479,8 @@ function App() {
           {page === 'review' && <ReviewPage
             items={reviews}
             onConfirm={confirmReview}
+            onDismiss={dismissReview}
+            canWrite={canWrite}
             confirmedCount={obligations.length}
             onOpenReports={() => openPage('reports')}
             onRefresh={() => refreshWorkspace()}
@@ -889,10 +911,12 @@ function sourceEvidenceLabel(kind: string | null): string {
   return labels[kind ?? ''] ?? 'sem evidência de vínculo'
 }
 
-function ReviewPage({ items, confirmedCount, onConfirm, onOpenReports, onRefresh, demoMode }: {
+function ReviewPage({ items, confirmedCount, onConfirm, onDismiss, canWrite, onOpenReports, onRefresh, demoMode }: {
   items: ReviewDraft[]
   confirmedCount: number
   onConfirm: (draft: ReviewDraft, fields: ReviewedFieldValues) => boolean | Promise<boolean>
+  onDismiss: (draft: ReviewDraft) => boolean | Promise<boolean>
+  canWrite: boolean
   onOpenReports: () => void
   onRefresh: () => void | Promise<unknown>
   demoMode: boolean
@@ -1064,7 +1088,22 @@ function ReviewPage({ items, confirmedCount, onConfirm, onOpenReports, onRefresh
             {canConfirm
               ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, confira o fornecedor, o vencimento e {activeInstallmentCount === 1 ? 'o valor total do documento' : 'o valor de cada vencimento'}.</span></div>
               : <div className="review-warning" role="alert"><AlertCircle size={17} /><span><strong>Para confirmar, complete:</strong> {confirmationBlockers.join(', ')}. Pedido, número do documento e data de emissão podem ficar em branco.</span></div>}
-            <div className="review-actions"><button className="button button-primary" disabled={!canConfirm || saving} onClick={async () => {
+            <div className="review-actions review-actions-wrap"><button className="button button-secondary" type="button" disabled={!canWrite || saving} onClick={async () => {
+              if (!activeItem) return
+              setConfirmationFeedback(null)
+              setSaving(true)
+              try {
+                const dismissed = await onDismiss(activeItem)
+                if (dismissed) {
+                  const nextItem = items.find((item) => item.id !== activeItem.id)
+                  setSelected(nextItem?.id ?? '')
+                }
+              } catch {
+                setConfirmationFeedback('error')
+              } finally {
+                setSaving(false)
+              }
+            }}><X size={16} />Marcar como informação do fornecedor</button><button className="button button-primary" disabled={!canConfirm || saving || !canWrite} onClick={async () => {
               if (!activeFields) return
               setConfirmationFeedback(null)
               setSaving(true)
@@ -1205,3 +1244,4 @@ function SettingsPage({ dueSoonDays, onChange, organizationName, roleLabel }: {
 }
 
 export default App
+

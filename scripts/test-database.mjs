@@ -59,6 +59,7 @@ try {
     '20261116122740_initial_schema.sql',
     '20261116124132_private_rls_helpers.sql',
     '20261116150508_live_workflow.sql',
+    '20261130173040_mark_support_candidates.sql',
   ]) {
     const migration = await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8')
     await database.exec(migration)
@@ -134,13 +135,21 @@ try {
   const paymentAudit = await database.query(`select count(*)::int as count from public.audit_events where entity_type = 'installment' and action = 'payment_marked' and entity_id = '${installment.rows[0].id}'`)
   assert(paymentAudit.rows[0].count === 1, 'Marking an installment as paid must create one private audit record')
 
+  await database.query(`select public.mark_document_candidate_as_support('${organizationA}', '${documentSupport}', 0)`)
+  const markedSupport = await database.query(`
+    select status, extraction_data #>> '{candidates,0,resolution_reason}' as reason
+      from public.documents where id = '${documentSupport}'
+  `)
+  assert(markedSupport.rows[0].status === 'confirmed' && markedSupport.rows[0].reason === 'supplier_information_only', 'Marking supplier information must resolve the review while preserving its file record')
+  const supportPage = await database.query(`select page_role, classification_state from public.document_pages where document_id = '${documentSupport}'`)
+  assert(supportPage.rows[0].page_role === 'support' && supportPage.rows[0].classification_state === 'rejected', 'Marked supplier pages must stay classified as support')
+  const supportAudit = await database.query(`select count(*)::int as count from public.audit_events where entity_id = '${documentSupport}' and action = 'candidate_marked_as_support'`)
+  assert(supportAudit.rows[0].count === 1, 'Marking supplier information must create an audit record')
   await expectRejected(
-    () => database.query(`
-      select public.confirm_document_candidate(
-        '${organizationA}', '${documentSupport}', 0, 'Fornecedor Sintético A', 'invoice',
-        null, null, null, '[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}]'::jsonb
-      )
-    `),
+    () => database.query(`select public.confirm_document_candidate(
+      '${organizationA}', '${documentSupport}', 0, 'Fornecedor Sintético A', 'invoice',
+      null, null, null, '[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}]'::jsonb
+    )`),
     'A support-only candidate must never become a payable obligation',
   )
   const obligationCount = await database.query(`select count(*)::int as count from public.obligations where organization_id = '${organizationA}'`)
@@ -161,10 +170,11 @@ try {
   )
 
   const tableCount = await database.query(`select count(*)::int as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`)
-  console.log(`DATABASE_WORKFLOW_OK; public_tables=${tableCount.rows[0].count}; org_rls=passed; storage_rls=passed; review_confirmation=passed; payment_audit=passed; support_guard=passed; settings=passed; cross_org_fk=passed`)
+  console.log(`DATABASE_WORKFLOW_OK; public_tables=${tableCount.rows[0].count}; org_rls=passed; storage_rls=passed; review_confirmation=passed; payment_audit=passed; support_dismissal=passed; support_guard=passed; settings=passed; cross_org_fk=passed`)
 } catch (error) {
   console.error(`DATABASE_WORKFLOW_FAILED; ${String(error).split('\n')[0]}`)
   process.exitCode = 1
 } finally {
   await database.close()
 }
+

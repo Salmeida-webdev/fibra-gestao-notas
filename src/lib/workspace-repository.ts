@@ -19,6 +19,7 @@ type DbDocument = {
 }
 const OCR_POLL_INTERVAL_MS = 1_000
 const OCR_MAX_POLL_ATTEMPTS = 250
+const REVIEW_RPC_TIMEOUT_MS = 20_000
 export type WorkspaceSnapshot = {
   organization: OrganizationRow
   role: string
@@ -31,6 +32,27 @@ export type WorkspaceSnapshot = {
 function client() {
   if (!supabase) throw new Error('SUPABASE_NOT_CONFIGURED')
   return supabase
+}
+
+function withTimeout<T>(operation: PromiseLike<T>, errorCode: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const timeout = setTimeout(() => {
+      settled = true
+      reject(new Error(errorCode))
+    }, REVIEW_RPC_TIMEOUT_MS)
+    Promise.resolve(operation).then((value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      resolve(value)
+    }, (error: unknown) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      reject(error)
+    })
+  })
 }
 
 function kindLabel(value: string | null | undefined): string {
@@ -480,7 +502,7 @@ export async function uploadAndProcessDocument(input: {
 
 export async function confirmReview(input: {
   organizationId: string; userId: string; draft: ReviewDraft; fields: ReviewedFieldValues
-}): Promise<void> {
+}): Promise<string> {
   const db = client()
   if (!input.draft.documentId || input.draft.candidateIndex === undefined) throw new Error('REVIEW_DOCUMENT_LINK_MISSING')
   const installments = input.fields.installments.map((item) => {
@@ -488,17 +510,32 @@ export async function confirmReview(input: {
     if (cents === null || cents <= 0) throw new Error('INVALID_INSTALLMENT_AMOUNT')
     return { installment_number: item.installmentNumber, due_date: item.dueDate, amount_cents: cents }
   })
-  const result = await db.rpc('confirm_document_candidate', {
+  const result = await withTimeout(db.rpc('confirm_document_candidate', {
+        p_organization_id: input.organizationId,
+        p_document_id: input.draft.documentId,
+        p_candidate_index: input.draft.candidateIndex,
+        p_supplier_name: input.fields.supplier.trim(),
+        p_document_kind: documentKindFromLabel(input.draft.kindLabel),
+        p_document_number: input.fields.documentNumber.trim() || null,
+        p_order_number: input.fields.orderNumber.trim() || null,
+        p_issue_date: input.fields.issueDate || null,
+        p_installments: installments,
+      }), 'REVIEW_CONFIRMATION_TIMEOUT')
+  if (result.error) throw result.error
+  if (typeof result.data !== 'string' || !result.data) throw new Error('REVIEW_CONFIRMATION_ID_MISSING')
+  return result.data
+}
+
+export async function dismissReviewAsSupport(input: {
+  organizationId: string; draft: ReviewDraft
+}): Promise<void> {
+  const db = client()
+  if (!input.draft.documentId || input.draft.candidateIndex === undefined) throw new Error('REVIEW_DOCUMENT_LINK_MISSING')
+  const result = await withTimeout(db.rpc('mark_document_candidate_as_support', {
     p_organization_id: input.organizationId,
     p_document_id: input.draft.documentId,
     p_candidate_index: input.draft.candidateIndex,
-    p_supplier_name: input.fields.supplier.trim(),
-    p_document_kind: documentKindFromLabel(input.draft.kindLabel),
-    p_document_number: input.fields.documentNumber.trim() || null,
-    p_order_number: input.fields.orderNumber.trim() || null,
-    p_issue_date: input.fields.issueDate || null,
-    p_installments: installments,
-  })
+  }), 'SUPPORT_MARKING_TIMEOUT')
   if (result.error) throw result.error
 }
 
@@ -524,3 +561,4 @@ export async function saveDueSoonDays(input: { organizationId: string; days: num
   })
   if (result.error) throw result.error
 }
+
