@@ -56,7 +56,7 @@ describe('recoverMissingNfseTotals', () => {
 
     expect(result[0]).toMatchObject({
       total_amount: '1.234,50',
-      total_amount_source: 'local_tesseract_nfse_net_amount',
+      total_amount_source: 'local_tesseract_explicit_document_total',
     })
     expect(result[0]).not.toBe(page)
     expect(setParameters).toHaveBeenCalledOnce()
@@ -66,13 +66,13 @@ describe('recoverMissingNfseTotals', () => {
     expect(pageCleanup).toHaveBeenCalledOnce()
   })
 
-  it('does not run OCR for other documents or when the primary reader already returned an amount', async () => {
+  it('supports invoice types and does not run OCR when there is already an amount', async () => {
     const image = new File(['image'], 'sample.png', { type: 'image/png' })
-    const otherKind = { ...page, document_kind: 'invoice' as const }
+    const invoice = { ...page, document_kind: 'invoice' as const }
     expect(await recoverMissingNfseTotals(image, [page])).toBeDefined()
     expect(await recoverMissingNfseTotals(new File(['pdf'], 'sample.pdf', { type: 'application/pdf' }), [{ ...page, total_amount: '99,90' }])).toBeDefined()
-    expect(await recoverMissingNfseTotals(new File(['pdf'], 'sample.pdf', { type: 'application/pdf' }), [otherKind])).toBeDefined()
-    expect(tesseract.createWorker).not.toHaveBeenCalled()
+    expect(await recoverMissingNfseTotals(new File(['pdf'], 'sample.pdf', { type: 'application/pdf' }), [invoice])).toMatchObject([{ total_amount: '1.234,50' }])
+    expect(tesseract.createWorker).toHaveBeenCalledOnce()
   })
 })
 

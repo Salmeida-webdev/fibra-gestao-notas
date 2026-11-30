@@ -8,6 +8,7 @@ const userB = '10000000-0000-4000-8000-000000000002'
 const obligationB = '30000000-0000-4000-8000-000000000002'
 const documentA = '40000000-0000-4000-8000-000000000001'
 const documentSupport = '40000000-0000-4000-8000-000000000002'
+const documentExclude = '40000000-0000-4000-8000-000000000003'
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -60,6 +61,7 @@ try {
     '20261116124132_private_rls_helpers.sql',
     '20261116150508_live_workflow.sql',
     '20261130173040_mark_support_candidates.sql',
+    '20261130181729_exclude_document_candidate.sql',
   ]) {
     const migration = await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8')
     await database.exec(migration)
@@ -87,12 +89,16 @@ try {
        '{"schema_version":1,"source":"ocr","candidates":[{"document_kind":"invoice","supplier":"Fornecedor Sintético A","document_number":"DOC-SINT-1","order_number":null,"issue_date":"2026-11-01","total_cents":10000,"warnings":[],"source_pages":[{"page_number":1,"role":"financial_title","relation_kind":"title","evidence_kind":null,"evidence_unique":false}],"installments":[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}],"status":"review_required"}]}'::jsonb),
       ('${documentSupport}', '${organizationA}', '${userA}', 'apoio-sintetico.pdf', '${organizationA}/${documentSupport}/apoio-sintetico.pdf',
        repeat('b', 64), 'application/pdf', 100, 'review_required',
-       '{"schema_version":1,"source":"ocr","candidates":[{"document_kind":"invoice","supplier":"Fornecedor Sintético A","document_number":null,"order_number":null,"issue_date":null,"total_cents":10000,"warnings":[],"source_pages":[{"page_number":1,"role":"support","relation_kind":"support","evidence_kind":null,"evidence_unique":false}],"installments":[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}],"status":"review_required"}]}'::jsonb);
+       '{"schema_version":1,"source":"ocr","candidates":[{"document_kind":"invoice","supplier":"Fornecedor Sintético A","document_number":null,"order_number":null,"issue_date":null,"total_cents":10000,"warnings":[],"source_pages":[{"page_number":1,"role":"support","relation_kind":"support","evidence_kind":null,"evidence_unique":false}],"installments":[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}],"status":"review_required"}]}'::jsonb),
+      ('${documentExclude}', '${organizationA}', '${userA}', 'nao-contabilizar-sintetico.pdf', '${organizationA}/${documentExclude}/nao-contabilizar-sintetico.pdf',
+       repeat('c', 64), 'application/pdf', 100, 'review_required',
+       '{"schema_version":1,"source":"ocr","candidates":[{"document_kind":"invoice","supplier":"Fornecedor Sintético A","document_number":null,"order_number":null,"issue_date":null,"total_cents":10000,"warnings":[],"source_pages":[{"page_number":1,"role":"financial_title","relation_kind":"title","evidence_kind":null,"evidence_unique":false}],"installments":[{"installment_number":"01","due_date":"2026-12-01","amount_cents":10000}],"status":"review_required"}]}'::jsonb);
     insert into public.document_pages (
       organization_id, document_id, page_number, page_role, document_kind, classification_state
     ) values
       ('${organizationA}', '${documentA}', 1, 'financial_title', 'invoice', 'proposed'),
-      ('${organizationA}', '${documentSupport}', 1, 'support', 'invoice', 'proposed');
+      ('${organizationA}', '${documentSupport}', 1, 'support', 'invoice', 'proposed'),
+      ('${organizationA}', '${documentExclude}', 1, 'financial_title', 'invoice', 'proposed');
   `)
 
   await database.exec(`set role authenticated; set request.jwt.claim.sub = '${userA}';`)
@@ -155,6 +161,20 @@ try {
   const obligationCount = await database.query(`select count(*)::int as count from public.obligations where organization_id = '${organizationA}'`)
   assert(obligationCount.rows[0].count === 1, 'Rejected support confirmation must not create an obligation')
 
+  await database.query(`select public.exclude_document_candidate('${organizationA}', '${documentExclude}', 0)`)
+  const excluded = await database.query(`
+    select status, extraction_data #>> '{candidates,0,status}' as candidate_status,
+           extraction_data #>> '{candidates,0,resolution_reason}' as reason
+      from public.documents where id = '${documentExclude}'
+  `)
+  assert(excluded.rows[0].status === 'confirmed' && excluded.rows[0].candidate_status === 'rejected' && excluded.rows[0].reason === 'not_to_be_accounted', 'Excluding a candidate must remove it from accounting review and retain its source')
+  const rejectedPage = await database.query(`select classification_state from public.document_pages where document_id = '${documentExclude}'`)
+  assert(rejectedPage.rows[0].classification_state === 'rejected', 'Excluded source pages must leave the active review queue')
+  const excludeAudit = await database.query(`select count(*)::int as count from public.audit_events where entity_id = '${documentExclude}' and action = 'candidate_excluded_from_accounting'`)
+  assert(excludeAudit.rows[0].count === 1, 'Excluding a candidate must create an audit record')
+  const obligationCountAfterExclude = await database.query(`select count(*)::int as count from public.obligations where organization_id = '${organizationA}'`)
+  assert(obligationCountAfterExclude.rows[0].count === 1, 'Excluding a candidate must not create an obligation')
+
   await database.query(`select public.save_due_soon_days('${organizationA}', 15)`)
   const savedSettings = await database.query(`select due_soon_days from public.organization_settings where organization_id = '${organizationA}'`)
   assert(savedSettings.rows[0].due_soon_days === 15, 'Administrator must be able to save the alert window')
@@ -170,7 +190,7 @@ try {
   )
 
   const tableCount = await database.query(`select count(*)::int as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`)
-  console.log(`DATABASE_WORKFLOW_OK; public_tables=${tableCount.rows[0].count}; org_rls=passed; storage_rls=passed; review_confirmation=passed; payment_audit=passed; support_dismissal=passed; support_guard=passed; settings=passed; cross_org_fk=passed`)
+  console.log(`DATABASE_WORKFLOW_OK; public_tables=${tableCount.rows[0].count}; org_rls=passed; storage_rls=passed; review_confirmation=passed; payment_audit=passed; support_dismissal=passed; review_exclusion=passed; no_excluded_obligation=passed; settings=passed; cross_org_fk=passed`)
 } catch (error) {
   console.error(`DATABASE_WORKFLOW_FAILED; ${String(error).split('\n')[0]}`)
   process.exitCode = 1

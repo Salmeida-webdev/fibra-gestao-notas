@@ -125,6 +125,29 @@ describe('FIBRA dashboard preview', () => {
     expect(screen.getByRole('button', { name: /Baixar Excel ·/ })).toBeDefined()
   })
 
+  it('lets the reviewer exclude a non-accountable file without creating an obligation', async () => {
+    const user = userEvent.setup()
+    const firstXml = syntheticXml.replace('NF-SINT-101', 'NF-SINT-SUP').replace('Fornecedor Sintético', 'Informação de Fornecedor')
+    const secondXml = syntheticXml.replace('NF-SINT-101', 'NF-SINT-202').replace('Fornecedor Sintético', 'Fornecedor Contábil')
+    const { container } = render(<App />)
+    await user.click(screen.getAllByRole('button', { name: 'Importar documentos' })[0])
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    await user.upload(fileInput, [
+      syntheticFile('informacao-fornecedor.xml', 'text/xml', firstXml),
+      syntheticFile('nota-contabil.xml', 'text/xml', secondXml),
+    ])
+    await user.click(screen.getByRole('button', { name: /Analisar localmente/i }))
+    await screen.findByRole('heading', { name: 'Revisar leitura' })
+
+    await user.click(screen.getAllByRole('button', { name: 'Retirar item da contabilização' })[0])
+    expect(screen.getByRole('alertdialog', { name: 'Não contabilizar este item?' })).toBeDefined()
+    await user.click(screen.getByRole('button', { name: 'Retirar da fila' }))
+
+    expect(screen.queryByRole('button', { name: /informacao-fornecedor\.xml/i })).toBeNull()
+    expect((await screen.findByLabelText('Fornecedor') as HTMLInputElement).value).toBe('Fornecedor Contábil')
+    expect(screen.queryByRole('button', { name: /Confirmar e incluir na prévia/i })).not.toBeNull()
+  })
+
   it('analyzes a synthetic scanned-style PDF locally and marks the page for OCR', async () => {
     const user = userEvent.setup()
     const { container } = render(<App />)

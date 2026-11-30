@@ -1,4 +1,4 @@
-import { detectNfseNetAmountFromTsv } from './nfse-total-fallback'
+import { detectExplicitDocumentTotalFromTsv } from './nfse-total-fallback'
 import type { LlamaPageExtraction } from './llama-adapter'
 
 const ASSET_BASE_URL = import.meta.env.BASE_URL
@@ -7,7 +7,7 @@ const TESSERACT_CORE_URL = `${ASSET_BASE_URL}tesseract/tesseract-core-simd-lstm.
 const PORTUGUESE_DATA_URL = `${ASSET_BASE_URL}tessdata/por/4.0.0_best_int`
 
 /**
- * Uses a local browser OCR worker only for a missing NFS-e net total.
+ * Uses local browser OCR only to suggest missing totals with explicit labels.
  * The page image stays in the browser; only the validated amount is returned.
  */
 export async function recoverMissingNfseTotals(
@@ -16,7 +16,7 @@ export async function recoverMissingNfseTotals(
 ): Promise<LlamaPageExtraction[]> {
   const targets = pages.filter((page) =>
     page.role === 'financial_title'
-      && page.document_kind === 'nfse'
+      && ['nfe', 'nfse', 'cte', 'invoice'].includes(page.document_kind ?? '')
       && !page.total_amount?.trim()
       && !page.installments?.some((installment) => installment.amount?.trim()),
   )
@@ -63,7 +63,7 @@ export async function recoverMissingNfseTotals(
       try {
         await page.render({ canvas, viewport }).promise
         const { data } = await worker.recognize(canvas, {}, { text: true, tsv: true })
-        const amount = detectNfseNetAmountFromTsv(data.tsv ?? '')
+        const amount = detectExplicitDocumentTotalFromTsv(data.tsv ?? '')
         if (amount) recovered.set(target.page_number, amount)
       } finally {
         canvas.width = 0
@@ -76,7 +76,7 @@ export async function recoverMissingNfseTotals(
     return pages.map((page) => {
       const amount = recovered.get(page.page_number)
       return amount && !page.total_amount?.trim()
-        ? { ...page, total_amount: amount, total_amount_source: 'local_tesseract_nfse_net_amount' }
+        ? { ...page, total_amount: amount, total_amount_source: 'local_tesseract_explicit_document_total' }
         : page
     })
   } catch {

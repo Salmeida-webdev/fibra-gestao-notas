@@ -3,7 +3,7 @@ import type { User } from '@supabase/supabase-js'
 import AuthScreen, { PasswordSetupScreen } from './AuthScreen'
 import { ReviewDocumentPreview } from './ReviewDocumentPreview'
 import { supabase } from './lib/supabase'
-import { confirmReview as saveConfirmedReview, dismissReviewAsSupport, loadWorkspace, persistXmlImport, saveDueSoonDays, setInstallmentPaid, uploadAndProcessDocument, type WorkspaceSnapshot } from './lib/workspace-repository'
+import { confirmReview as saveConfirmedReview, excludeReviewFromAccounting, loadWorkspace, persistXmlImport, saveDueSoonDays, setInstallmentPaid, uploadAndProcessDocument, type WorkspaceSnapshot } from './lib/workspace-repository'
 import {
   AlertCircle, ArrowRight, Bell, CalendarDays, Check, CheckCircle2,
   ChevronDown, CircleDollarSign, ClipboardCheck, CloudUpload, Download,
@@ -303,10 +303,10 @@ function App() {
     }
   }
 
-  const dismissReview = async (draft: ReviewDraft): Promise<boolean> => {
+  const excludeReview = async (draft: ReviewDraft): Promise<boolean> => {
     if (demoMode) {
       setReviews((current) => current.filter((item) => item.id !== draft.id))
-      showToast('Documento de apoio retirado da revisão nesta prévia.')
+      showToast('Documento retirado da contabilização nesta prévia.')
       return true
     }
     if (!user || !workspace) {
@@ -314,10 +314,10 @@ function App() {
       return false
     }
     try {
-      await dismissReviewAsSupport({ organizationId: workspace.organization.id, draft })
+      await excludeReviewFromAccounting({ organizationId: workspace.organization.id, draft })
       setReviews((current) => current.filter((item) => item.id !== draft.id))
       void refreshWorkspace(true)
-      showToast('Documento marcado como informação do fornecedor. Nenhuma obrigação foi criada.')
+      showToast('Documento retirado da contabilização. O arquivo original foi mantido e nenhuma obrigação foi criada.')
       return true
     } catch {
       void refreshWorkspace(true)
@@ -479,7 +479,7 @@ function App() {
           {page === 'review' && <ReviewPage
             items={reviews}
             onConfirm={confirmReview}
-            onDismiss={dismissReview}
+            onExclude={excludeReview}
             canWrite={canWrite}
             confirmedCount={obligations.length}
             onOpenReports={() => openPage('reports')}
@@ -911,11 +911,11 @@ function sourceEvidenceLabel(kind: string | null): string {
   return labels[kind ?? ''] ?? 'sem evidência de vínculo'
 }
 
-function ReviewPage({ items, confirmedCount, onConfirm, onDismiss, canWrite, onOpenReports, onRefresh, demoMode }: {
+function ReviewPage({ items, confirmedCount, onConfirm, onExclude, canWrite, onOpenReports, onRefresh, demoMode }: {
   items: ReviewDraft[]
   confirmedCount: number
   onConfirm: (draft: ReviewDraft, fields: ReviewedFieldValues) => boolean | Promise<boolean>
-  onDismiss: (draft: ReviewDraft) => boolean | Promise<boolean>
+  onExclude: (draft: ReviewDraft) => boolean | Promise<boolean>
   canWrite: boolean
   onOpenReports: () => void
   onRefresh: () => void | Promise<unknown>
@@ -924,6 +924,7 @@ function ReviewPage({ items, confirmedCount, onConfirm, onDismiss, canWrite, onO
   const [selected, setSelected] = useState(items[0]?.id ?? '')
   const [edits, setEdits] = useState<Record<string, ReviewedFieldValues>>({})
   const [saving, setSaving] = useState(false)
+  const [excludeTarget, setExcludeTarget] = useState<ReviewDraft | null>(null)
   const [confirmationFeedback, setConfirmationFeedback] = useState<'success' | 'error' | null>(null)
   const activeItem = items.find((item) => item.id === selected) ?? items[0]
   const activeFields = activeItem ? edits[activeItem.id] ?? editableFieldsFor(activeItem) : null
@@ -1003,6 +1004,28 @@ function ReviewPage({ items, confirmedCount, onConfirm, onDismiss, canWrite, onO
   return (
     <>
       <div className="page-heading"><div><div className="eyebrow">CONFERÊNCIA HUMANA</div><h1>Revisar leitura</h1><p>Confira cada documento. Após confirmar, o próximo da fila abre automaticamente.</p></div><span className="tag tag-review"><ClipboardCheck size={14} />{items.length} aguardando</span></div>
+      {excludeTarget && <div className="review-exclude-backdrop" role="presentation" onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !saving) setExcludeTarget(null)
+      }}><section className="review-exclude-dialog" role="alertdialog" aria-modal="true" aria-labelledby="review-exclude-title" aria-describedby="review-exclude-description">
+        <div className="review-exclude-icon"><Trash2 size={19} /></div>
+        <h2 id="review-exclude-title">Não contabilizar este item?</h2>
+        <p id="review-exclude-description"><strong>{excludeTarget.fileName}</strong>{excludeTarget.sourcePages?.length ? ` · ${excludeTarget.sourcePages.map((page) => `p. ${page.pageNumber}`).join(', ')}` : ''} sairá da fila e não criará obrigação. O arquivo original continuará guardado para consulta e auditoria.</p>
+        <div className="review-exclude-actions"><button className="button button-secondary" type="button" disabled={saving} onClick={() => setExcludeTarget(null)}>Voltar</button><button className="button button-danger" type="button" disabled={saving || !canWrite} onClick={async () => {
+          setSaving(true)
+          try {
+            const excluded = await onExclude(excludeTarget)
+            if (excluded) {
+              if (selected === excludeTarget.id) {
+                const next = items.find((item) => item.id !== excludeTarget.id)
+                setSelected(next?.id ?? '')
+              }
+              setExcludeTarget(null)
+            }
+          } finally {
+            setSaving(false)
+          }
+        }}><Trash2 size={15} />{saving ? 'Retirando…' : 'Retirar da fila'}</button></div>
+      </section></div>}
       {confirmationFeedback && <div className={`review-result-banner ${confirmationFeedback}`} role={confirmationFeedback === 'error' ? 'alert' : 'status'}>
         <div>
           <strong>{confirmationFeedback === 'success' ? 'Obrigação confirmada' : 'Confirmação não verificada'}</strong>
@@ -1023,20 +1046,21 @@ function ReviewPage({ items, confirmedCount, onConfirm, onDismiss, canWrite, onO
         </div>
       </div>}
       {items.length === 0 || !activeItem
-        ? <div className="panel empty-review"><CheckCircle2 size={28} /><h2>Fila conferida</h2><p>Não há documentos aguardando revisão nesta prévia.</p></div>
+        ? <div className="panel empty-review"><CheckCircle2 size={28} /><h2>Fila sem pendências</h2><p>Não há documentos aguardando revisão. Itens retirados da contabilização continuam no arquivo para consulta e auditoria.</p></div>
         : <div className="review-workspace">
           <div className="panel review-queue">
             <div className="panel-header"><div><h2>Fila de revisão</h2><p>Confirme um por vez; o seguinte abre automaticamente</p></div><span className="small-count">{items.length}</span></div>
-            {items.map((item) => <button key={item.id} className={`queue-item ${selected === item.id ? 'selected' : ''}`} onClick={() => {
+            {items.map((item) => <div key={item.id} className="queue-item-row"><button type="button" className={`queue-item ${selected === item.id ? 'selected' : ''}`} onClick={() => {
               setSelected(item.id)
               setConfirmationFeedback(null)
-            }}><span className="file-icon"><FileText size={17} /></span><span className="queue-copy"><strong>{item.fileName}</strong><small>{item.kindLabel} · {item.issue}</small></span><ChevronDown size={15} /></button>)}
+            }}><span className="file-icon"><FileText size={17} /></span><span className="queue-copy"><strong>{item.fileName}</strong><small>{item.kindLabel}{item.sourcePages?.length ? ` · p. ${item.sourcePages.map((page) => page.pageNumber).join(', ')}` : ''}</small></span><ChevronDown size={15} /></button><button type="button" className="icon-button queue-item-exclude" title={`Não contabilizar ${item.fileName}`} aria-label={`Retirar item da contabilização${item.sourcePages?.length ? ` · páginas ${item.sourcePages.map((page) => page.pageNumber).join(', ')}` : ''}`} disabled={!canWrite || saving} onClick={() => setExcludeTarget(item)}><Trash2 size={15} /></button></div>)}
           </div>
           <div className="panel review-detail">
             <div className="review-detail-header">
-              <div><div className="panel-kicker">{activeItem.kindLabel.toUpperCase()} · {activeItem.documentNumber ?? 'NÚMERO NÃO IDENTIFICADO'}</div><h2>Confira os campos identificados</h2><p>Os campos continuam editáveis até a confirmação.</p></div>
+              <div><div className="panel-kicker">{activeItem.kindLabel.toUpperCase()} · {activeItem.documentNumber ?? 'NÚMERO NÃO IDENTIFICADO'}</div><h2>Confira os campos identificados</h2><p>O leitor preenche o valor quando encontra evidência; confira antes de confirmar.</p></div>
               <span className={`confidence confidence-${activeItem.source}`}><span className="confidence-badge">{sourceBadge}</span><small>{sourceDescription}</small></span>
             </div>
+            <button className="button button-danger-outline review-exclude-inline" type="button" disabled={!canWrite || saving} onClick={() => setExcludeTarget(activeItem)}><Trash2 size={15} />Não contabilizar este item</button>
             {activeItem.sourcePages && activeItem.sourcePages.length > 0 && <div className="review-source-pages" aria-label="Páginas usadas na leitura">
               <strong>Páginas consideradas na leitura</strong>
               <div>{activeItem.sourcePages.map((page) => <span className={page.role === 'support' ? 'source-page support' : 'source-page'} key={page.pageNumber}>
@@ -1088,22 +1112,7 @@ function ReviewPage({ items, confirmedCount, onConfirm, onDismiss, canWrite, onO
             {canConfirm
               ? <div className="review-guidance"><CheckCircle2 size={16} /><span>Pedido, número do documento e data de emissão são opcionais. Para confirmar, confira o fornecedor, o vencimento e {activeInstallmentCount === 1 ? 'o valor total do documento' : 'o valor de cada vencimento'}.</span></div>
               : <div className="review-warning" role="alert"><AlertCircle size={17} /><span><strong>Para confirmar, complete:</strong> {confirmationBlockers.join(', ')}. Pedido, número do documento e data de emissão podem ficar em branco.</span></div>}
-            <div className="review-actions review-actions-wrap"><button className="button button-secondary" type="button" disabled={!canWrite || saving} onClick={async () => {
-              if (!activeItem) return
-              setConfirmationFeedback(null)
-              setSaving(true)
-              try {
-                const dismissed = await onDismiss(activeItem)
-                if (dismissed) {
-                  const nextItem = items.find((item) => item.id !== activeItem.id)
-                  setSelected(nextItem?.id ?? '')
-                }
-              } catch {
-                setConfirmationFeedback('error')
-              } finally {
-                setSaving(false)
-              }
-            }}><X size={16} />Marcar como informação do fornecedor</button><button className="button button-primary" disabled={!canConfirm || saving || !canWrite} onClick={async () => {
+            <div className="review-actions review-actions-wrap"><button className="button button-primary" disabled={!canConfirm || saving || !canWrite} onClick={async () => {
               if (!activeFields) return
               setConfirmationFeedback(null)
               setSaving(true)

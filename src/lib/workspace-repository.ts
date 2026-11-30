@@ -526,12 +526,12 @@ export async function confirmReview(input: {
   return result.data
 }
 
-export async function dismissReviewAsSupport(input: {
+export async function excludeReviewFromAccounting(input: {
   organizationId: string; draft: ReviewDraft
 }): Promise<void> {
   const db = client()
   if (!input.draft.documentId || input.draft.candidateIndex === undefined) throw new Error('REVIEW_DOCUMENT_LINK_MISSING')
-  const result = await withTimeout(db.rpc('mark_document_candidate_as_support', {
+  const result = await withTimeout(db.rpc('exclude_document_candidate', {
     p_organization_id: input.organizationId,
     p_document_id: input.draft.documentId,
     p_candidate_index: input.draft.candidateIndex,

@@ -130,7 +130,7 @@ describe('groupLlamaPages', () => {
       supplier: 'Empresa sintética',
       due_date: '2026-11-30',
       total_amount: '123,45',
-      total_amount_source: 'local_tesseract_nfse_net_amount',
+      total_amount_source: 'local_tesseract_explicit_document_total',
     }] })
     const candidate = result.candidates[0]
 
@@ -138,6 +138,6 @@ describe('groupLlamaPages', () => {
     expect(candidate.status).toBe('review_required')
     expect(candidate.warnings).toContain('TOTAL_SUGGESTED_BY_LOCAL_OCR')
     expect(candidateToReviewDraft('sintetico.pdf', 'doc-synthetic', candidate, 0).issue)
-      .toMatch(/OCR local.*Confira o valor no documento/i)
+      .toMatch(/OCR local.*rótulo explícito.*Confira o documento/i)
   })
 })

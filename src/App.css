@@ -568,3 +568,25 @@
 .export-preview-status.vence-em-breve { color: #805f1d; background: #fff2d2; }
 .export-preview-status.em-aberto { color: #536a7a; background: #f1f4f2; }
 
+/* Per-candidate exclusion from accounting; the original private file is retained. */
+.queue-item-row { display: grid; grid-template-columns: minmax(0, 1fr) 34px; align-items: stretch; border-top: 1px solid #edf1f3; }
+.queue-item-row .queue-item { min-width: 0; border-top: 0; }
+.queue-item-exclude { width: 30px; height: 30px; align-self: center; justify-self: center; color: #9a5b53; }
+.queue-item-exclude:hover:not(:disabled), .button-danger-outline:hover:not(:disabled) { color: #8d3933; border-color: #e6c1bc; background: #fff7f5; }
+.button-danger-outline { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; margin: 12px 0 0; padding: 0 11px; color: #8e514a; border: 1px solid #ecd9d5; border-radius: 7px; background: #fff; font-size: 11px; font-weight: 650; cursor: pointer; }
+.button-danger-outline:disabled, .button-danger:disabled { opacity: .55; cursor: not-allowed; }
+.review-exclude-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 18px; background: rgba(18, 35, 44, .42); }
+.review-exclude-dialog { width: min(100%, 430px); padding: 23px; border: 1px solid #e3e9e7; border-radius: 16px; background: #fff; box-shadow: 0 24px 70px rgba(22, 40, 49, .22); }
+.review-exclude-icon { display: grid; width: 40px; height: 40px; place-items: center; color: #8e514a; border-radius: 12px; background: #fff2ef; }
+.review-exclude-dialog h2 { margin: 15px 0 7px; color: #29404d; font-size: 17px; }
+.review-exclude-dialog p { margin: 0; color: #667985; font-size: 12px; line-height: 1.6; }
+.review-exclude-dialog p strong { color: #3f5360; }
+.review-exclude-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
+.button-danger { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 0 13px; color: #fff; border: 1px solid #9b4841; border-radius: 8px; background: #a75048; font-size: 11px; font-weight: 700; cursor: pointer; }
+.button-danger:hover:not(:disabled) { background: #91443e; }
+@media (max-width: 520px) {
+  .review-exclude-dialog { padding: 19px; }
+  .review-exclude-actions { flex-direction: column-reverse; }
+  .review-exclude-actions .button { width: 100%; }
+}
+

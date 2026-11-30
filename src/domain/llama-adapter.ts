@@ -18,7 +18,7 @@ export interface LlamaReference {
 export interface LlamaPageExtraction {
   page_number: number
   ocr_omitted?: boolean
-  total_amount_source?: 'local_tesseract_nfse_net_amount'
+  total_amount_source?: 'local_tesseract_explicit_document_total'
   role: 'financial_title' | 'payment_slip' | 'continuation' | 'support' | 'unknown'
   document_kind?: DocumentKind | null
   supplier?: string | null
@@ -203,7 +203,7 @@ export function groupLlamaPages(input: {
       : null
     const warningSet = new Set<string>()
     if (sourcePageData.some((item) => item.page.ocr_omitted)) warningSet.add('OCR_PAGE_MISSING')
-    if (sourcePageData.some((item) => item.page.total_amount_source === 'local_tesseract_nfse_net_amount')) {
+    if (sourcePageData.some((item) => item.page.total_amount_source === 'local_tesseract_explicit_document_total')) {
       warningSet.add('TOTAL_SUGGESTED_BY_LOCAL_OCR')
     }
     if ((linkedSlipInstallments.length > 1 && !canUseMultipleSlips) || singleAmountConflict || singleDateConflict) warningSet.add('LINKED_SLIP_INSTALLMENTS_NEED_REVIEW')
@@ -291,7 +291,7 @@ export function candidateToReviewDraft(
     issue: candidate.warnings.includes('OCR_PAGE_MISSING')
       ? 'Esta página não foi devolvida pela leitura automática. Abra o original e confira os dados.'
       : candidate.warnings.includes('TOTAL_SUGGESTED_BY_LOCAL_OCR')
-      ? 'O valor da NFS-e foi sugerido pelo OCR local. Confira o valor no documento antes de confirmar.'
+      ? 'O valor total foi sugerido pelo OCR local a partir de um rótulo explícito. Confira o documento antes de confirmar.'
       : candidate.warnings.includes('LINKED_SLIP_INSTALLMENTS_NEED_REVIEW')
       ? 'Confira os valores e vencimentos dos boletos vinculados; há divergências ou parcelas que precisam de revisão.'
       : candidate.warnings.length ? 'Confira os campos e vínculos sinalizados' : 'Confirme os dados extraídos',

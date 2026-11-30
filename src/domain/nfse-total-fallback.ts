@@ -12,7 +12,16 @@ type TsvRow = {
 }
 
 const AMOUNT_TOKEN = /^(?:R\$|\$)?\d{1,3}(?:\.\d{3})*,\d{2}$/
-const LABEL = ['VALOR', 'LIQUIDO', 'DA', 'NFS-E']
+const TOTAL_LABELS = [
+  ['VALOR', 'LIQUIDO', 'DA', 'NFS-E'],
+  ['VALOR', 'TOTAL', 'DA', 'NOTA', 'FISCAL'],
+  ['TOTAL', 'DA', 'NOTA', 'FISCAL'],
+  ['VALOR', 'TOTAL', 'DOS', 'SERVICOS'],
+  ['VALOR', 'TOTAL', 'DO', 'DOCUMENTO'],
+  ['TOTAL', 'A', 'PAGAR'],
+  ['VALOR', 'A', 'PAGAR'],
+  ['VALOR', 'DO', 'DOCUMENTO'],
+]
 
 function normalizeToken(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9-]/g, '')
@@ -45,11 +54,11 @@ function rowsFromTsv(tsv: string): TsvRow[] {
 }
 
 /**
- * Conservative local fallback for a missing NFS-e net amount.
- * Reads only Tesseract word geometry and returns a value when every exact label
- * occurrence has one aligned, high-confidence amount and all candidates agree.
+ * Conservative local fallback for a missing document total.
+ * Reads only Tesseract word geometry and returns a suggestion when every exact,
+ * explicit total label has one aligned, high-confidence amount and all agree.
  */
-export function detectNfseNetAmountFromTsv(tsv: string, minimumConfidence = 60): string | null {
+export function detectExplicitDocumentTotalFromTsv(tsv: string, minimumConfidence = 60): string | null {
   if (!Number.isFinite(minimumConfidence) || minimumConfidence < 0 || minimumConfidence > 100) return null
   const rows = rowsFromTsv(tsv)
   const grouped = new Map<string, TsvRow[]>()
@@ -64,10 +73,17 @@ export function detectNfseNetAmountFromTsv(tsv: string, minimumConfidence = 60):
   let labelsFound = 0
   for (const words of grouped.values()) {
     words.sort((a, b) => a.left - b.left)
-    for (let index = 0; index <= words.length - LABEL.length; index += 1) {
-      if (!LABEL.every((expected, offset) => normalizeToken(words[index + offset].text) === expected)) continue
-      labelsFound += 1
+    for (let index = 0; index < words.length; index += 1) {
+      const matchedLabel = TOTAL_LABELS.find((label) =>
+        index + label.length <= words.length
+        && label.every((expected, offset) => normalizeToken(words[index + offset].text) === expected),
+      )
+      if (!matchedLabel) continue
       const anchor = words[index]
+      // Do not count a shorter label that is a suffix of a longer one, such as
+      // "TOTAL DA NOTA FISCAL" inside "VALOR TOTAL DA NOTA FISCAL".
+      index += matchedLabel.length - 1
+      labelsFound += 1
       const aligned = rows.filter((row) => {
         const verticalDistance = row.top - anchor.top
         return verticalDistance >= anchor.height
@@ -86,3 +102,6 @@ export function detectNfseNetAmountFromTsv(tsv: string, minimumConfidence = 60):
   if (!labelsFound || candidates.length !== labelsFound || new Set(candidates).size !== 1) return null
   return candidates[0]
 }
+
+/** Backwards-compatible name retained for existing NFS-e coverage. */
+export const detectNfseNetAmountFromTsv = detectExplicitDocumentTotalFromTsv

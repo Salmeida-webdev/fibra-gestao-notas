@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectNfseNetAmountFromTsv } from './nfse-total-fallback'
+import { detectExplicitDocumentTotalFromTsv, detectNfseNetAmountFromTsv } from './nfse-total-fallback'
 
 function row(text: string, top: number, left = 100, confidence = 95, line = 2): string {
   return ['5', '1', '1', '1', String(line), '1', String(left), String(top), '60', '10', String(confidence), text].join('\t')
@@ -32,6 +32,23 @@ describe('detectNfseNetAmountFromTsv', () => {
     const header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'
     expect(detectNfseNetAmountFromTsv(lines.join('\n'))).toBe('99,90')
     expect(detectNfseNetAmountFromTsv(header + lines.join('\n'))).toBe('99,90')
+  })
+})
+
+describe('detectExplicitDocumentTotalFromTsv', () => {
+  it('suggests totals only below explicit invoice or payable labels', () => {
+    const tsv = [row('VALOR', 100, 100, 95, 1), row('TOTAL', 100, 135, 95, 1), row('DA', 100, 175, 95, 1), row('NOTA', 100, 195, 95, 1), row('FISCAL', 100, 230, 95, 1), row('R$2.304,00', 115)].join('\n')
+    expect(detectExplicitDocumentTotalFromTsv(tsv)).toBe('2.304,00')
+    expect(detectNfseNetAmountFromTsv(tsv)).toBe('2.304,00')
+  })
+
+  it('rejects unlabeled table amounts and conflicting explicit totals', () => {
+    expect(detectExplicitDocumentTotalFromTsv([row('R$2.304,00', 115)].join('\n'))).toBeNull()
+    const conflicting = [
+      row('TOTAL', 100, 100, 95, 1), row('A', 100, 135, 95, 1), row('PAGAR', 100, 155, 95, 1), row('R$2.304,00', 115, 100, 95, 2),
+      row('VALOR', 200, 100, 95, 3), row('A', 200, 135, 95, 3), row('PAGAR', 200, 155, 95, 3), row('R$2.305,00', 215, 100, 95, 4),
+    ].join('\n')
+    expect(detectExplicitDocumentTotalFromTsv(conflicting)).toBeNull()
   })
 })
 
