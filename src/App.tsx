@@ -643,7 +643,7 @@ function ReviewTable({ items, compact = false, onReview }: { items: ReviewDraft[
 
 interface SelectedImportFile {
   file: File
-  status: 'selected' | 'uploading' | 'reading' | 'saving' | 'read' | 'manual_review' | 'pdf_text' | 'pdf_mixed' | 'pdf_scan' | 'ocr_pending' | 'error'
+  status: 'selected' | 'uploading' | 'reading' | 'saving' | 'read' | 'manual_review' | 'pdf_text' | 'pdf_mixed' | 'pdf_scan' | 'ocr_pending' | 'duplicate' | 'error'
   processingStartedAt?: number
   pdfSummary?: PdfTextLayerSummary
 }
@@ -708,6 +708,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
     const drafts: ReviewDraft[] = []
     const failed = new Set<string>()
     const manualReviewFiles = new Set<File>()
+    const duplicateFiles = new Set<File>()
     const pdfSummaries = new Map<string, PdfTextLayerSummary>()
     try {
       if (demoMode) {
@@ -759,7 +760,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
         return
       }
 
-      const liveFiles = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review')
+      const liveFiles = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review' && entry.status !== 'duplicate')
       if (liveFiles.length === 0) {
         onToast('Todos os arquivos desta lista já foram analisados. Selecione novos documentos para continuar.')
         return
@@ -799,17 +800,21 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
           }
           return parsed
         } catch (error) {
-          failed.add(key)
           const code = error instanceof Error ? error.message : ''
-          updateFileStatus(entry.file, 'error')
-          if (code === 'DOCUMENT_ALREADY_IMPORTED') onToast('Este documento já foi importado neste espaço.')
+          if (code === 'DOCUMENT_ALREADY_IMPORTED') {
+            duplicateFiles.add(entry.file)
+            updateFileStatus(entry.file, 'duplicate')
+          } else {
+            failed.add(key)
+            updateFileStatus(entry.file, 'error')
+          }
           return []
         }
       })
       drafts.push(...results.flat())
       if (drafts.length) await onParsedDrafts(drafts)
       const successfulNonXml = nonXmlFiles.filter((entry) =>
-        !failed.has(`${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`) && !manualReviewFiles.has(entry.file),
+        !failed.has(`${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`) && !manualReviewFiles.has(entry.file) && !duplicateFiles.has(entry.file),
       ).length
       const manualReviewCount = nonXmlFiles.filter((entry) => manualReviewFiles.has(entry.file)).length
       const messages: string[] = []
@@ -824,7 +829,8 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
         const reviewVerb = manualReviewCount === 1 ? 'requer' : 'requerem'
         messages.push(`A leitura automática ${failedVerb}; ${manualReviewCount} arquivo${manualReviewCount === 1 ? '' : 's'} PDF/imagem ${reviewVerb} conferência manual.`)
       }
-      if (drafts.length === 0 && failed.size === 0) messages.push('Os arquivos foram registrados como documentos de apoio; nenhuma cobrança foi criada.')
+      if (drafts.length === 0 && failed.size === 0 && duplicateFiles.size === 0) messages.push('Os arquivos foram registrados como documentos de apoio; nenhuma cobrança foi criada.')
+      if (duplicateFiles.size) messages.push(`${duplicateFiles.size} documento${duplicateFiles.size === 1 ? '' : 's'} já havia${duplicateFiles.size === 1 ? '' : 'm'} sido importado${duplicateFiles.size === 1 ? '' : 's'}; nenhuma nova leitura foi iniciada.`)
       if (failed.size) messages.push(`${failed.size} arquivo${failed.size === 1 ? '' : 's'} não concluiu a leitura. O documento permanece para conferência.`)
       onToast(messages.join(' '))
     } finally {
@@ -835,7 +841,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   const activeCount = files.filter((entry) => entry.status === 'uploading' || entry.status === 'reading' || entry.status === 'saving').length
   const waitingCount = files.filter((entry) => entry.status === 'selected').length
   const processedCount = Math.max(0, files.length - waitingCount - activeCount)
-  const pendingImportCount = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review').length
+  const pendingImportCount = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review' && entry.status !== 'duplicate').length
 
   return (
     <>
@@ -875,7 +881,8 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
                       : entry.status === 'pdf_scan' ? 'Sem texto pesquisável · OCR pendente'
                         : entry.status === 'ocr_pending' ? (demoMode ? 'Imagem · OCR pendente' : 'Enviado · leitura em andamento')
                           : entry.status === 'manual_review' ? 'Leitura incompleta · conferir campos'
-                            : entry.status === 'error' ? 'Falha na leitura · verificar'
+                            : entry.status === 'duplicate' ? 'Já importado neste espaço'
+                              : entry.status === 'error' ? 'Falha na leitura · verificar'
                               : 'Selecionado · aguardando envio'
           const isActive = entry.status === 'uploading' || entry.status === 'reading' || entry.status === 'saving'
           const tone = entry.status === 'read' ? 'paid' : entry.status === 'error' ? 'overdue' : isActive || entry.status === 'manual_review' ? 'soon' : 'neutral'
@@ -886,7 +893,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
           <strong>{processedCount} de {files.length} arquivos processados · {activeCount} em andamento</strong>
           <span>{waitingCount > 0 ? `${waitingCount} na fila. ` : ''}Até dois PDFs/imagens são processados ao mesmo tempo; o restante aguarda a vez. O tempo e a etapa de cada arquivo aparecem na lista.</span>
         </div>}
-        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'Selecione 3 ou 4 arquivos juntos; PDFs/imagens entram na fila, com até dois em paralelo.'} Confirme as obrigações e baixe um único Excel com todas as confirmadas.</span><button className="button button-primary" onClick={processFiles} disabled={processing || (!demoMode && pendingImportCount === 0)}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : `Enviar ${pendingImportCount} arquivo${pendingImportCount === 1 ? '' : 's'} para leitura`} <ArrowRight size={16} /></button></div>}
+        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'Selecione 3 ou 4 arquivos juntos; PDFs/imagens entram na fila, com até dois em paralelo.'} Confirme as obrigações e baixe um único Excel com todas as confirmadas.</span><button className="button button-primary" onClick={processFiles} disabled={processing || (!demoMode && pendingImportCount === 0)}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : pendingImportCount === 0 ? 'Nenhum arquivo novo' : `Enviar ${pendingImportCount} arquivo${pendingImportCount === 1 ? '' : 's'} para leitura`} <ArrowRight size={16} /></button></div>}
       </section>
     </>
   )
