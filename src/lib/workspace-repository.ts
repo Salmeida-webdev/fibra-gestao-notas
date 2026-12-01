@@ -14,6 +14,7 @@ type DbObligation = {
 }
 type DbDocument = {
   id: string; original_name: string; storage_path?: string; imported_at: string; status: string
+  work_unit_id?: string | null; purchase_order_id?: string | null; billing_type?: 'fibra' | 'direct' | null
   extraction_data: { source?: string; candidates?: StoredReviewCandidate[] } | null
   document_pages?: Array<{ page_number: number; page_role: string; document_kind: string | null }>
 }
@@ -73,7 +74,8 @@ function mapCandidate(
   sourceUrl: string | null = null,
 ): ReviewDraft {
   const draft = candidateToReviewDraft(document.original_name, document.id, candidate, index)
-  return { ...draft, source: sourceLabel(source), sourceUrl }
+  return { ...draft, source: sourceLabel(source), sourceUrl, workUnitId: document.work_unit_id ?? null,
+    purchaseOrderId: document.purchase_order_id ?? null, billingType: document.billing_type ?? null }
 }
 
 async function signedSourceUrl(storagePath: string | undefined): Promise<string | null> {
@@ -102,7 +104,7 @@ function mapObligation(row: DbObligation): ObligationRecord {
 }
 
 export const WORKSPACE_DOCUMENT_SELECT =
-  'id, original_name, storage_path, imported_at, status, extraction_data, document_pages!document_pages_document_id_organization_id_fkey(page_number, page_role, document_kind)'
+  'id, original_name, storage_path, imported_at, status, extraction_data, work_unit_id, purchase_order_id, billing_type, document_pages!document_pages_document_id_organization_id_fkey(page_number, page_role, document_kind)'
 
 export async function loadWorkspace(userId: string): Promise<WorkspaceSnapshot | null> {
   const db = client()
@@ -216,6 +218,7 @@ async function existingDocument(organizationId: string, fingerprint: string) {
 
 export async function persistXmlImport(input: {
   organizationId: string; userId: string; file: File; draft: ReviewDraft
+  workUnitId?: string; purchaseOrderId?: string
 }): Promise<ReviewDraft> {
   const db = client()
   if (input.file.size <= 0 || input.file.size > 50 * 1024 * 1024) throw new Error('FILE_SIZE_NOT_ALLOWED')
@@ -230,7 +233,7 @@ export async function persistXmlImport(input: {
     throw new Error('DOCUMENT_ALREADY_IMPORTED')
   }
   const documentId = crypto.randomUUID()
-  const storagePath = input.organizationId + '/' + documentId + '/' + safeFileName(input.file.name)
+  const storagePath = input.organizationId + '/' + (input.workUnitId ?? documentId) + '/' + documentId + '/' + safeFileName(input.file.name)
   const upload = await db.storage.from('financial-documents').upload(storagePath, input.file, {
     contentType: allowedMime(input.file), upsert: false,
   })
@@ -264,6 +267,9 @@ export async function persistXmlImport(input: {
     original_name: input.file.name.slice(0, 255), storage_path: storagePath, sha256: fingerprint,
     mime_type: allowedMime(input.file), size_bytes: input.file.size, page_count: 1,
     status: 'review_required', extraction_data: payload,
+    work_unit_id: input.workUnitId ?? null, purchase_order_id: input.purchaseOrderId ?? null,
+    billing_type: input.purchaseOrderId ? (await db.from('purchase_orders').select('billing_type').eq('id', input.purchaseOrderId).single()).data?.billing_type ?? null : null,
+    approval_status: input.purchaseOrderId ? 'pending' : 'not_required',
   })
   if (insertResult.error) {
     await db.storage.from('financial-documents').remove([storagePath])
@@ -292,6 +298,8 @@ export async function persistXmlImport(input: {
     id: documentId + ':0',
     documentId,
     candidateIndex: 0,
+    workUnitId: input.workUnitId ?? null,
+    purchaseOrderId: input.purchaseOrderId ?? null,
     sourceUrl: await signedSourceUrl(storagePath),
   }
 }
@@ -352,6 +360,7 @@ async function saveOcrResult(input: {
 
 async function manualReviewFallback(input: {
   organizationId: string; documentId: string; file: File; storagePath: string; warning?: string
+  workUnitId?: string; purchaseOrderId?: string
 }): Promise<ReviewDraft[]> {
   const db = client()
   const candidate = manualCandidate('unknown')
@@ -366,6 +375,8 @@ async function manualReviewFallback(input: {
     id: input.documentId + ':0',
     documentId: input.documentId,
     candidateIndex: 0,
+    workUnitId: input.workUnitId ?? null,
+    purchaseOrderId: input.purchaseOrderId ?? null,
     sourceUrl: signed.data?.signedUrl ?? null,
     fileName: input.file.name,
     kindLabel: kindLabel('unknown'),
@@ -384,7 +395,7 @@ async function manualReviewFallback(input: {
 }
 
 export async function uploadAndProcessDocument(input: {
-  organizationId: string; userId: string; file: File
+  organizationId: string; userId: string; file: File; workUnitId?: string; purchaseOrderId?: string
   onProgress?: (stage: 'uploading' | 'reading' | 'saving') => void
 }): Promise<ReviewDraft[]> {
   input.onProgress?.('uploading')
@@ -413,7 +424,7 @@ export async function uploadAndProcessDocument(input: {
     }
   } else {
     documentId = crypto.randomUUID()
-    storagePath = input.organizationId + '/' + documentId + '/' + safeFileName(input.file.name)
+    storagePath = input.organizationId + '/' + (input.workUnitId ?? documentId) + '/' + documentId + '/' + safeFileName(input.file.name)
     const uploaded = await db.storage.from('financial-documents').upload(storagePath, input.file, {
       contentType: mimeType, upsert: false,
     })
@@ -422,6 +433,9 @@ export async function uploadAndProcessDocument(input: {
       id: documentId, organization_id: input.organizationId, uploaded_by: input.userId,
       original_name: input.file.name.slice(0, 255), storage_path: storagePath, sha256: fingerprint,
       mime_type: mimeType, size_bytes: input.file.size, page_count: null, status: 'uploaded',
+      work_unit_id: input.workUnitId ?? null, purchase_order_id: input.purchaseOrderId ?? null,
+      billing_type: input.purchaseOrderId ? (await db.from('purchase_orders').select('billing_type').eq('id', input.purchaseOrderId).single()).data?.billing_type ?? null : null,
+      approval_status: input.purchaseOrderId ? 'pending' : 'not_required',
     })
     if (inserted.error) {
       await db.storage.from('financial-documents').remove([storagePath])
@@ -442,6 +456,7 @@ export async function uploadAndProcessDocument(input: {
     input.onProgress?.('saving')
     return manualReviewFallback({
       organizationId: input.organizationId, documentId, file: input.file, storagePath,
+      workUnitId: input.workUnitId, purchaseOrderId: input.purchaseOrderId,
       warning: 'PDF_PAGE_COUNT_UNAVAILABLE',
     })
   }
@@ -453,6 +468,7 @@ export async function uploadAndProcessDocument(input: {
     input.onProgress?.('saving')
     return manualReviewFallback({
       organizationId: input.organizationId, documentId, file: input.file, storagePath,
+      workUnitId: input.workUnitId, purchaseOrderId: input.purchaseOrderId,
       warning: 'OCR_NOT_CONFIGURED_OR_UNAVAILABLE',
     })
   }
@@ -474,6 +490,7 @@ export async function uploadAndProcessDocument(input: {
       input.onProgress?.('saving')
       return manualReviewFallback({
         organizationId: input.organizationId, documentId, file: input.file, storagePath,
+        workUnitId: input.workUnitId, purchaseOrderId: input.purchaseOrderId,
         warning: state === 'failed' ? 'OCR_PROCESSING_FAILED' : 'OCR_RESULT_NEEDS_MANUAL_REVIEW',
       })
     }
@@ -481,6 +498,7 @@ export async function uploadAndProcessDocument(input: {
     input.onProgress?.('saving')
     return manualReviewFallback({
       organizationId: input.organizationId, documentId, file: input.file, storagePath,
+      workUnitId: input.workUnitId, purchaseOrderId: input.purchaseOrderId,
       warning: 'OCR_STATUS_UNAVAILABLE',
     })
   }
@@ -491,13 +509,15 @@ export async function uploadAndProcessDocument(input: {
   } catch {
     return manualReviewFallback({
       organizationId: input.organizationId, documentId, file: input.file, storagePath,
+      workUnitId: input.workUnitId, purchaseOrderId: input.purchaseOrderId,
       warning: 'OCR_PAGE_NUMBER_CONFLICT',
     })
   }
   const completedPages = await recoverMissingNfseTotals(input.file, reconciledPages)
   const drafts = await saveOcrResult({ organizationId: input.organizationId, documentId, fileName: input.file.name, pages: completedPages })
   const sourceUrl = await signedSourceUrl(storagePath)
-  return drafts.map((draft) => ({ ...draft, source: 'ocr', sourceUrl }))
+  return drafts.map((draft) => ({ ...draft, source: 'ocr', sourceUrl, workUnitId: input.workUnitId ?? null,
+    purchaseOrderId: input.purchaseOrderId ?? null }))
 }
 
 export async function confirmReview(input: {
@@ -510,7 +530,8 @@ export async function confirmReview(input: {
     if (cents === null || cents <= 0) throw new Error('INVALID_INSTALLMENT_AMOUNT')
     return { installment_number: item.installmentNumber, due_date: item.dueDate, amount_cents: cents }
   })
-  const result = await withTimeout(db.rpc('confirm_document_candidate', {
+  const rpcName = input.draft.purchaseOrderId ? 'confirm_order_document_candidate' : 'confirm_document_candidate'
+  const result = await withTimeout(db.rpc(rpcName, {
         p_organization_id: input.organizationId,
         p_document_id: input.draft.documentId,
         p_candidate_index: input.draft.candidateIndex,
@@ -540,17 +561,14 @@ export async function excludeReviewFromAccounting(input: {
 }
 
 export async function setInstallmentPaid(input: {
-  organizationId: string; installmentId: string; paidAt: string; userId: string
+  organizationId: string; installmentId: string; paidAt: string; paidCents: number; userId: string
 }): Promise<void> {
   const db = client()
-  const result = await db.from('installments')
-    .update({ status: 'paid', paid_at: input.paidAt, updated_by: input.userId })
-    .eq('organization_id', input.organizationId)
-    .eq('id', input.installmentId)
-    .eq('status', 'open')
-    .select('id')
+  const result = await db.rpc('mark_installment_paid', {
+    p_installment_id: input.installmentId,
+    p_paid_at: input.paidAt,
+  })
   if (result.error) throw result.error
-  if (!result.data?.length) throw new Error('INSTALLMENT_NOT_OPEN')
 }
 
 export async function saveDueSoonDays(input: { organizationId: string; days: number }): Promise<void> {
@@ -561,4 +579,5 @@ export async function saveDueSoonDays(input: { organizationId: string; days: num
   })
   if (result.error) throw result.error
 }
+
 

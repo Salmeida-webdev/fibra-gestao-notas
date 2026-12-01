@@ -54,7 +54,7 @@ export function buildExportRows(
 
 export async function createExcelWorkbook(
   rows: ExportRow[],
-  options: { today: string; dueSoonDays: number },
+  options: { today: string; dueSoonDays: number; logoBase64?: string },
 ): Promise<ExcelJS.Workbook> {
   const { default: ExcelJSRuntime } = await import('exceljs')
   const workbook = new ExcelJSRuntime.Workbook()
@@ -63,6 +63,19 @@ export async function createExcelWorkbook(
   const sheet = workbook.addWorksheet('Obrigações', {
     views: [{ state: 'frozen', ySplit: 1 }],
   })
+  const headerRow = options.logoBase64 ? 4 : 1
+  if (options.logoBase64) {
+    const imageId = workbook.addImage({ base64: options.logoBase64, extension: 'png' })
+    sheet.addImage(imageId, { tl: { col: 0, row: 0 }, ext: { width: 190, height: 48 } })
+    sheet.mergeCells('C1:H1')
+    sheet.getCell('C1').value = 'FIBRA Engenharia · Relatório financeiro'
+    sheet.getCell('C1').font = { bold: true, size: 15, color: { argb: 'FF16334B' } }
+    sheet.getCell('C2').value = `Gerado em ${options.today}`
+    sheet.getCell('C2').font = { color: { argb: 'FF617383' }, size: 10 }
+    sheet.getRow(1).height = 30
+    sheet.getRow(2).height = 22
+    sheet.getRow(3).height = 12
+  }
 
   sheet.columns = [
     { header: 'Fornecedor', key: 'supplier', width: 32 },
@@ -75,7 +88,7 @@ export async function createExcelWorkbook(
     { header: 'Data de pagamento', key: 'paidAt', width: 19 },
   ]
 
-  const header = sheet.getRow(1)
+  const header = sheet.getRow(headerRow)
   header.height = 30
   header.eachCell((cell) => {
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }
@@ -118,7 +131,7 @@ export async function createExcelWorkbook(
     excelRow.getCell('status').font = { bold: true }
   }
 
-  sheet.autoFilter = { from: 'A1', to: 'H1' }
+  sheet.autoFilter = { from: `A${headerRow}`, to: `H${headerRow}` }
   return workbook
 }
 
@@ -127,7 +140,19 @@ export async function downloadExcel(
   options: { today: string; dueSoonDays: number },
   fileName = 'fibra-relatorio-financeiro.xlsx',
 ): Promise<void> {
-  const workbook = await createExcelWorkbook(rows, options)
+  let logoBase64: string | undefined
+  try {
+    const response = await fetch(new URL('/fibra-logo.png', window.location.href))
+    if (response.ok) {
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      let binary = ''
+      for (const byte of bytes) binary += String.fromCharCode(byte)
+      logoBase64 = `data:image/png;base64,${btoa(binary)}`
+    }
+  } catch {
+    // The report remains usable if the branding asset is temporarily unavailable.
+  }
+  const workbook = await createExcelWorkbook(rows, { ...options, logoBase64 })
   const buffer = await workbook.xlsx.writeBuffer()
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
   const url = URL.createObjectURL(blob)
@@ -139,4 +164,5 @@ export async function downloadExcel(
   anchor.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
+
 

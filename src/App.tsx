@@ -16,10 +16,12 @@ import { editableFieldsFor, isReviewConfirmable, obligationFromReview, parseEdit
 import { extractPdfTextPages, summarizePdfTextPages, type PdfTextLayerSummary } from './domain/pdf-text-reader'
 import { parseFiscalXml } from './domain/xml-reader'
 import { mapConcurrent } from './domain/async-pool'
+import { ApprovalsPage, OrdersPage, ReconciliationPage, WorkAccessPage } from './WorkflowPages'
+import { BadgeCheck, ShoppingCart } from 'lucide-react'
 import type { InstallmentRecord, ObligationRecord, ReviewDraft, ReviewedFieldValues } from './domain/types'
 import './App.css'
 
-type Page = 'dashboard' | 'import' | 'review' | 'obligations' | 'payments' | 'reports' | 'settings'
+type Page = 'dashboard' | 'orders' | 'import' | 'review' | 'approvals' | 'obligations' | 'payments' | 'reconciliation' | 'reports' | 'settings'
 type FilterMode = 'all' | 'open' | 'overdue' | 'soon' | 'paid'
 
 function localDateOnly(date = new Date()): string {
@@ -82,10 +84,13 @@ const demoReviewItems: ReviewDraft[] = [
 
 const navItems: Array<{ id: Page; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: 'Visão geral', icon: LayoutDashboard },
+  { id: 'orders', label: 'Pedidos e faturamento', icon: ShoppingCart },
   { id: 'import', label: 'Importar documentos', icon: FileInput },
   { id: 'review', label: 'Revisar leitura', icon: ClipboardCheck },
+  { id: 'approvals', label: 'Aprovações', icon: BadgeCheck },
   { id: 'obligations', label: 'Obrigações', icon: FileText },
   { id: 'payments', label: 'Pagamentos', icon: WalletCards },
+  { id: 'reconciliation', label: 'Conciliação', icon: CircleDollarSign },
   { id: 'reports', label: 'Relatórios e Excel', icon: Download },
   { id: 'settings', label: 'Administração', icon: Settings2 },
 ]
@@ -136,6 +141,7 @@ function App() {
   })
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null)
   const [workspaceState, setWorkspaceState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
+  const [workRoles, setWorkRoles] = useState<string[]>([])
 
   useEffect(() => {
     if (demoMode || !supabase) return
@@ -193,6 +199,16 @@ function App() {
     })
     return () => { active = false }
   }, [workspaceUserId])
+
+  useEffect(() => {
+    const organizationId = workspace?.organization.id
+    if (!organizationId || !user || !workspace) { setWorkRoles([]); return }
+    if (workspace.role === 'administrator') { setWorkRoles(['manager','finance','operator','viewer']); return }
+    let active = true
+    void supabase?.from('work_unit_members').select('role').eq('organization_id', organizationId).eq('user_id', user.id)
+      .then(({ data }) => { if (active) setWorkRoles((data ?? []).map((row) => row.role)) })
+    return () => { active = false }
+  }, [workspace?.organization.id, workspace?.role, user?.id])
 
   const refreshWorkspace = async (silent = false): Promise<WorkspaceSnapshot | null> => {
     if (demoMode || !user) return null
@@ -256,6 +272,7 @@ function App() {
         organizationId: workspace.organization.id,
         installmentId,
         paidAt: today,
+        paidCents: match.amountCents,
         userId: user.id,
       })
       await refreshWorkspace()
@@ -387,6 +404,9 @@ function App() {
   const roleLabel = workspace?.role === 'administrator' ? 'Administradora'
     : workspace?.role === 'operator' ? 'Operação' : workspace?.role === 'viewer' ? 'Consulta' : 'Prévia'
   const canWrite = demoMode || workspace?.role === 'administrator' || workspace?.role === 'operator'
+  const canAdmin = demoMode || workspace?.role === 'administrator'
+  const canApprove = demoMode || workspace?.role === 'administrator' || workRoles.includes('manager')
+  const canFinance = demoMode || workspace?.role === 'administrator' || workRoles.includes('finance')
 
   return (
     <div className="app-shell">
@@ -466,6 +486,7 @@ function App() {
               userName={displayName}
             />
           )}
+          {page === 'orders' && !demoMode && user && workspace && <OrdersPage organizationId={workspace.organization.id} userId={user.id} role={workspace.role} canAdmin={canAdmin} canWrite={canWrite || workRoles.includes('operator') || workRoles.includes('manager')} canApprove={canApprove} canFinance={canFinance} onToast={showToast} />}
           {page === 'import' && <ImportPage
             onToast={showToast}
             onParsedDrafts={handleParsedDrafts}
@@ -476,6 +497,8 @@ function App() {
               canWrite,
             } : null}
           />}
+          {page === 'approvals' && !demoMode && user && workspace && <ApprovalsPage organizationId={workspace.organization.id} userId={user.id} role={workspace.role} canAdmin={canAdmin} canWrite={canWrite} canApprove={canApprove} canFinance={canFinance} onToast={showToast} />}
+          {page === 'reconciliation' && !demoMode && user && workspace && <ReconciliationPage organizationId={workspace.organization.id} userId={user.id} role={workspace.role} canAdmin={canAdmin} canWrite={canWrite} canApprove={canApprove} canFinance={canFinance} onToast={showToast} />}
           {page === 'review' && <ReviewPage
             items={reviews}
             onConfirm={confirmReview}
@@ -498,7 +521,7 @@ function App() {
             />
           )}
           {page === 'reports' && <ReportsPage obligations={obligations} dueSoonDays={dueSoonDays} onToast={showToast} />}
-          {page === 'settings' && <SettingsPage dueSoonDays={dueSoonDays} onChange={changeDueSoonDays} organizationName={organizationName} roleLabel={roleLabel} />}
+          {page === 'settings' && <>{!demoMode && user && workspace && <WorkAccessPage organizationId={workspace.organization.id} userId={user.id} role={workspace.role} canAdmin={canAdmin} canWrite={canWrite} canApprove={canApprove} canFinance={canFinance} onToast={showToast} />}<SettingsPage dueSoonDays={dueSoonDays} onChange={changeDueSoonDays} organizationName={organizationName} roleLabel={roleLabel} /></>}
         </div>
       </main>
       {toast && <div className="toast" role="status"><CheckCircle2 size={18} />{toast}</div>}
@@ -654,6 +677,8 @@ interface LiveImportContext {
   canWrite: boolean
 }
 
+type ImportOrderOption = { id: string; work_unit_id: string; order_number: string; supplier_name: string; billing_type: 'fibra' | 'direct'; work_units?: { name: string } }
+
 function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   onToast: (message: string) => void
   onParsedDrafts: (drafts: ReviewDraft[]) => void | Promise<void>
@@ -664,12 +689,27 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   const [files, setFiles] = useState<SelectedImportFile[]>([])
   const [dragging, setDragging] = useState(false)
   const [processing, setProcessing] = useState(false)
+  const [availableOrders, setAvailableOrders] = useState<ImportOrderOption[]>([])
+  const [selectedOrderId, setSelectedOrderId] = useState('')
+  const selectedOrder = availableOrders.find((order) => order.id === selectedOrderId)
   const [clockNow, setClockNow] = useState(0)
   useEffect(() => {
     if (!processing) return
     const timer = window.setInterval(() => setClockNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [processing])
+  useEffect(() => {
+    if (!liveContext || !supabase) return
+    let active = true
+    void supabase.from('purchase_orders').select('id,work_unit_id,order_number,supplier_name,billing_type,work_units(name)')
+      .eq('organization_id', liveContext.organizationId).in('status', ['open','partially_billed'])
+      .order('created_at', { ascending: false }).then(({ data, error }) => {
+        if (!active) return
+        if (error) { onToast('Não foi possível carregar pedidos para vincular as notas.'); return }
+        setAvailableOrders((data ?? []) as unknown as ImportOrderOption[])
+      })
+    return () => { active = false }
+  }, [liveContext?.organizationId])
   const updateFileStatus = (file: File, status: SelectedImportFile['status']) => {
     setFiles((current) => current.map((item) => item.file === file
       ? { ...item, status, ...(status === 'uploading' ? { processingStartedAt: Date.now() } : {}) }
@@ -701,6 +741,10 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
     }
     if (liveContext && !liveContext.canWrite) {
       onToast('Seu perfil pode consultar dados, mas não pode importar documentos.')
+      return
+    }
+    if (liveContext && !demoMode && !selectedOrder) {
+      onToast('Selecione o pedido de origem antes de enviar os documentos.')
       return
     }
 
@@ -783,12 +827,16 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
               userId: liveContext!.userId,
               file: entry.file,
               draft,
+              workUnitId: selectedOrder!.work_unit_id,
+              purchaseOrderId: selectedOrder!.id,
             })]
           } else {
             parsed = await uploadAndProcessDocument({
               organizationId: liveContext!.organizationId,
               userId: liveContext!.userId,
               file: entry.file,
+              workUnitId: selectedOrder!.work_unit_id,
+              purchaseOrderId: selectedOrder!.id,
               onProgress: (stage) => updateFileStatus(entry.file, stage),
             })
           }
@@ -847,6 +895,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
     <>
       <div className="page-heading"><div><div className="eyebrow">ENTRADA DE DOCUMENTOS</div><h1>Importar documentos</h1><p>Selecione várias notas, faturas e boletos de uma vez; cada arquivo entra na fila para conferência.</p></div><span className="tag tag-demo"><Sparkles size={14} />{demoMode ? 'Prévia' : 'Leitura controlada'}</span></div>
       <div className="import-layout">
+        {!demoMode && liveContext && <section className="panel import-order-select"><div><div className="panel-kicker">PEDIDO DE FATURAMENTO</div><h2>Selecione o pedido antes de importar</h2><p>O sistema usará a modalidade informada no pedido, sem tentar adivinhar se é Faturamento Fibra ou Direto.</p></div><label>Pedido e obra<select value={selectedOrderId} onChange={(event) => setSelectedOrderId(event.target.value)} disabled={processing} required><option value="">Escolha o pedido</option>{availableOrders.map((order) => <option key={order.id} value={order.id}>{order.billing_type === 'direct' ? 'Direto' : 'Fibra'} · {order.order_number} · {order.supplier_name} · {order.work_units?.name ?? 'Obra'}</option>)}</select></label>{selectedOrder&&<span className={`billing-badge ${selectedOrder.billing_type}`}>{selectedOrder.billing_type==='direct'?'Faturamento Direto':'Faturamento Fibra'} · {selectedOrder.work_units?.name??'Obra'}</span>}</section>}
         <div className={`upload-zone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files) }}>
           <div className="upload-illustration"><CloudUpload size={30} strokeWidth={1.6} /></div>
           <h2>Arraste seus arquivos para cá</h2><p>ou escolha os documentos no computador</p>
@@ -1260,4 +1309,5 @@ function SettingsPage({ dueSoonDays, onChange, organizationName, roleLabel }: {
 }
 
 export default App
+
 

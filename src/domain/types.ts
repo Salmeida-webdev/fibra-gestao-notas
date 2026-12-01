@@ -118,6 +118,9 @@ export interface ReviewDraft {
   source: 'xml' | 'pdf_text' | 'ocr' | 'manual' | 'demo'
   documentId?: string
   candidateIndex?: number
+  workUnitId?: string | null
+  purchaseOrderId?: string | null
+  billingType?: 'fibra' | 'direct' | null
   sourceUrl?: string | null
   sourcePages?: Array<{
     pageNumber: number
@@ -166,4 +169,5 @@ export interface ObligationRecord {
   createdAt: string
   installments: InstallmentRecord[]
 }
+
 
