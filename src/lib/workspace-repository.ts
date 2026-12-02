@@ -2,6 +2,7 @@ import { parseMoneyCents } from '../domain/money'
 import { reconcileOcrPages } from '../domain/ocr-page-coverage'
 import { candidateToReviewDraft, groupLlamaPages, type LlamaPageExtraction, type StoredReviewCandidate } from '../domain/llama-adapter'
 import { recoverMissingNfseTotals } from '../domain/nfse-ocr-browser'
+import { findUniquePurchaseOrderMatch } from '../domain/order-matching'
 import type { InstallmentRecord, ObligationRecord, ReviewDraft, ReviewedFieldValues } from '../domain/types'
 import { supabase } from './supabase'
 
@@ -524,7 +525,7 @@ export async function uploadAndProcessDocument(input: {
 
 export async function confirmReview(input: {
   organizationId: string; userId: string; draft: ReviewDraft; fields: ReviewedFieldValues
-}): Promise<string> {
+}): Promise<{ obligationId: string; linkedToOrder: boolean }> {
   const db = client()
   if (!input.draft.documentId || input.draft.candidateIndex === undefined) throw new Error('REVIEW_DOCUMENT_LINK_MISSING')
   const installments = input.fields.installments.map((item) => {
@@ -546,7 +547,22 @@ export async function confirmReview(input: {
       }), 'REVIEW_CONFIRMATION_TIMEOUT')
   if (result.error) throw result.error
   if (typeof result.data !== 'string' || !result.data) throw new Error('REVIEW_CONFIRMATION_ID_MISSING')
-  return result.data
+  let linkedToOrder = Boolean(input.draft.purchaseOrderId)
+  if (!linkedToOrder && input.fields.orderNumber.trim()) {
+    const matchResult = await db.from('purchase_orders')
+      .select('id,order_number,supplier_name,billing_type,work_unit_id')
+      .eq('organization_id', input.organizationId).in('status', ['open', 'partially_billed'])
+    if (!matchResult.error) {
+      const match = findUniquePurchaseOrderMatch(input.fields.orderNumber, input.fields.supplier, matchResult.data ?? [])
+      if (match) {
+        const attachment = await db.rpc('attach_confirmed_obligation_to_order', {
+          p_obligation_id: result.data, p_document_id: input.draft.documentId, p_purchase_order_id: match.id,
+        })
+        linkedToOrder = !attachment.error
+      }
+    }
+  }
+  return { obligationId: result.data, linkedToOrder }
 }
 
 export async function excludeReviewFromAccounting(input: {

@@ -303,16 +303,16 @@ function App() {
       return false
     }
     try {
-      const obligationId = await saveConfirmedReview({
+      const confirmation = await saveConfirmedReview({
         organizationId: workspace.organization.id,
         userId: user.id,
         draft,
         fields,
       })
-      setObligations((current) => [{ ...obligation, id: obligationId }, ...current])
+      setObligations((current) => [{ ...obligation, id: confirmation.obligationId }, ...current])
       setReviews((current) => current.filter((item) => item.id !== draft.id))
       void refreshWorkspace(true)
-      showToast('Obrigação confirmada e salva.')
+      showToast(confirmation.linkedToOrder ? 'Obrigação confirmada e vinculada ao pedido identificado.' : 'Obrigação confirmada. Não foi encontrada correspondência única de pedido; o registro foi salvo sem vínculo automático.')
       return true
     } catch {
       void refreshWorkspace(true)
@@ -703,6 +703,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, onOpenOrders, onOpenSet
   const [quickOrderSaving, setQuickOrderSaving] = useState(false)
   const [quickOrder, setQuickOrder] = useState({ workUnitId: '', orderNumber: '', supplierName: '', amount: '', description: '', billingType: 'fibra' as 'fibra' | 'direct' })
   const [selectedOrderId, setSelectedOrderId] = useState('')
+  const [selectedWorkUnitId, setSelectedWorkUnitId] = useState('')
   const selectedOrder = availableOrders.find((order) => order.id === selectedOrderId)
   const orderForFile = (entry: SelectedImportFile) => availableOrders.find((order) => order.id === (entry.purchaseOrderId || selectedOrderId))
   const [clockNow, setClockNow] = useState(0)
@@ -727,8 +728,9 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, onOpenOrders, onOpenSet
         const unitRows = (unitsResult.data ?? []) as ImportUnitOption[]
         setAvailableOrders(orderRows)
         setUnits(unitRows)
+        setSelectedWorkUnitId((current) => current || unitRows[0]?.id || '')
         setQuickOrder((current) => ({ ...current, workUnitId: current.workUnitId || unitRows[0]?.id || '' }))
-        setSelectedOrderId((current) => current || orderRows[0]?.id || '')
+        setSelectedOrderId((current) => current)
       })
       .catch(() => { if (active) onToast('Não foi possível carregar pedidos e obras.') })
       .finally(() => { if (active) setOrdersLoading(false) })
@@ -809,12 +811,6 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, onOpenOrders, onOpenSet
       onToast('Seu perfil pode consultar dados, mas não pode importar documentos.')
       return
     }
-    const pendingFiles = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review' && entry.status !== 'duplicate')
-    if (liveContext && !demoMode && pendingFiles.some((entry) => !orderForFile(entry))) {
-      onToast('Escolha o pedido de cada nota antes de iniciar a leitura. Você pode definir um pedido padrão acima e trocar nos arquivos que forem diferentes.')
-      return
-    }
-
     setProcessing(true)
     const drafts: ReviewDraft[] = []
     const failed = new Set<string>()
@@ -895,16 +891,16 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, onOpenOrders, onOpenSet
               userId: liveContext!.userId,
               file: entry.file,
               draft,
-              workUnitId: fileOrder!.work_unit_id,
-              purchaseOrderId: fileOrder!.id,
+              workUnitId: fileOrder?.work_unit_id ?? selectedWorkUnitId,
+              purchaseOrderId: fileOrder?.id,
             })]
           } else {
             parsed = await uploadAndProcessDocument({
               organizationId: liveContext!.organizationId,
               userId: liveContext!.userId,
               file: entry.file,
-              workUnitId: fileOrder!.work_unit_id,
-              purchaseOrderId: fileOrder!.id,
+              workUnitId: fileOrder?.work_unit_id ?? selectedWorkUnitId,
+              purchaseOrderId: fileOrder?.id,
               onProgress: (stage) => updateFileStatus(entry.file, stage),
             })
           }
@@ -958,18 +954,18 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, onOpenOrders, onOpenSet
   const waitingCount = files.filter((entry) => entry.status === 'selected').length
   const processedCount = Math.max(0, files.length - waitingCount - activeCount)
   const pendingImportCount = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review' && entry.status !== 'duplicate').length
-  const pendingImportFiles = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review' && entry.status !== 'duplicate')
 
   return (
     <>
       <div className="page-heading"><div><div className="eyebrow">ENTRADA DE DOCUMENTOS</div><h1>Importar documentos</h1><p>Selecione várias notas, faturas e boletos de uma vez; cada arquivo entra na fila para conferência.</p></div><span className="tag tag-demo"><Sparkles size={14} />{demoMode ? 'Prévia' : 'Leitura controlada'}</span></div>
       <div className="import-layout">
         {!demoMode && liveContext && <section className="panel import-order-select">
-          <div><div className="panel-kicker">PEDIDO DE FATURAMENTO</div><h2>Vincule cada nota ao pedido</h2><p>O pedido define Fibra ou Direto e a obra. O valor da nota será lido do arquivo e conferido na revisão.</p></div>
+          <div><div className="panel-kicker">VÍNCULO COM O PEDIDO</div><h2>Vincule agora ou deixe o sistema localizar</h2><p>Se o número do pedido estiver na nota, o sistema busca um vínculo único depois da leitura. Escolha a obra padrão para documentos sem vínculo confirmado.</p></div>
+          <label>Obra/unidade padrão<select value={selectedWorkUnitId} onChange={(event) => setSelectedWorkUnitId(event.target.value)} disabled={processing || ordersLoading || units.length === 0}><option value="">Selecione uma obra/unidade</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.kind === 'headquarters' ? ' · Sede' : ''}</option>)}</select></label>
           <label>Pedido padrão<select value={selectedOrderId} onChange={(event) => setSelectedOrderId(event.target.value)} disabled={processing || ordersLoading || availableOrders.length === 0}><option value="">{ordersLoading ? 'Carregando pedidos…' : 'Nenhum pedido disponível'}</option>{availableOrders.map((order) => <option key={order.id} value={order.id}>{order.billing_type === 'direct' ? 'Direto' : 'Fibra'} · {order.order_number} · {order.supplier_name} · {order.work_units?.name ?? 'Obra'}</option>)}</select></label>
           {selectedOrder && <span className={`billing-badge ${selectedOrder.billing_type}`}>{selectedOrder.billing_type === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'} · {selectedOrder.work_units?.name ?? 'Obra'}</span>}
-          {!ordersLoading && availableOrders.length === 0 && <div className="import-order-empty" role="status"><strong>Nenhum pedido cadastrado ainda</strong><span>Cadastre um pedido para liberar a leitura. Valor e descrição do pedido são opcionais; o sistema lê os dados e o valor da nota no PDF/XML.</span><div><button className="button button-primary button-small" onClick={() => setQuickOrderOpen(true)} disabled={!liveContext.canWrite || units.length === 0}>Cadastrar pedido agora</button><button className="text-button" onClick={onOpenOrders}>Abrir faturamento e importar pedidos</button>{units.length === 0 && <button className="text-button" onClick={onOpenSettings}>Cadastrar obra/Sede</button>}</div></div>}
-          {!ordersLoading && availableOrders.length > 0 && <p className="import-order-hint">Se os arquivos forem de pedidos diferentes, escolha o pedido correspondente em cada linha da fila.</p>}
+          {!ordersLoading && availableOrders.length === 0 && <div className="import-order-empty" role="status"><strong>A leitura da nota não depende de cadastro prévio do pedido</strong><span>Você pode importar e revisar a nota agora. Para vincular automaticamente, importe antes os PDFs dos pedidos em “Pedidos e faturamento”.</span><div><button className="button button-primary button-small" onClick={onOpenOrders}>Importar pedidos em PDF</button>{units.length === 0 && <button className="text-button" onClick={onOpenSettings}>Cadastrar obra/Sede</button>}</div></div>}
+          {!ordersLoading && availableOrders.length > 0 && <p className="import-order-hint">Se o número do pedido não estiver na nota ou houver mais de uma correspondência, o vínculo não será adivinhado; confira a revisão.</p>}
         </section>}
         {quickOrderOpen && liveContext && <section className="panel quick-order-panel"><div className="panel-header"><div><div className="panel-kicker">CADASTRO RÁPIDO</div><h2>Novo pedido para liberar a leitura</h2><p>Informe o número e o fornecedor. Valor previsto e descrição podem ficar em branco.</p></div><button className="icon-button" aria-label="Fechar cadastro rápido" onClick={() => setQuickOrderOpen(false)} disabled={quickOrderSaving}><X size={17}/></button></div>
           {units.length === 0 ? <div className="import-order-empty"><span>Cadastre uma obra ou Sede antes de criar o pedido.</span><button className="button button-secondary button-small" onClick={onOpenSettings}>Abrir Administração</button></div> : <form className="quick-order-fields" onSubmit={(event) => void createQuickOrder(event)}>
@@ -1023,13 +1019,13 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, onOpenOrders, onOpenSet
           const tone = entry.status === 'read' ? 'paid' : entry.status === 'error' ? 'overdue' : isActive || entry.status === 'manual_review' ? 'soon' : 'neutral'
           const pdfDetail = entry.pdfSummary ? ` · ${entry.pdfSummary.pageCount} pág. · ${entry.pdfSummary.pagesWithText} com texto · ${entry.pdfSummary.pagesWithoutText} sem texto` : ''
           const fileOrder = orderForFile(entry)
-          return <div className="selected-file" key={`${entry.file.name}-${index}`}><span className="file-icon"><FileText size={17} /></span><div><strong>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(2)} MB · {entry.file.type || 'tipo não informado'}{pdfDetail}</span></div>{!demoMode && liveContext && <label className="selected-file-order">Pedido desta nota<select value={entry.purchaseOrderId ?? ''} onChange={(event) => setFiles((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, purchaseOrderId: event.target.value || undefined } : item))} disabled={processing || availableOrders.length === 0}><option value="">Usar pedido padrão{selectedOrder ? ` · ${selectedOrder.order_number}` : ''}</option>{availableOrders.map((order) => <option key={order.id} value={order.id}>{order.billing_type === 'direct' ? 'Direto' : 'Fibra'} · {order.order_number} · {order.supplier_name}</option>)}</select><small>{fileOrder ? `${fileOrder.billing_type === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'} · ${fileOrder.work_units?.name ?? 'Obra'}` : 'Pedido necessário antes da leitura'}</small></label>}<span className={`status-pill ${tone}`}>{label}</span><button className="icon-button" aria-label={`Remover ${entry.file.name}`} onClick={() => setFiles((current) => current.filter((_, i) => i !== index))} disabled={processing}><X size={16} /></button></div>
+          return <div className="selected-file" key={`${entry.file.name}-${index}`}><span className="file-icon"><FileText size={17} /></span><div><strong>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(2)} MB · {entry.file.type || 'tipo não informado'}{pdfDetail}</span></div>{!demoMode && liveContext && <label className="selected-file-order">Vínculo com pedido<select value={entry.purchaseOrderId ?? ''} onChange={(event) => setFiles((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, purchaseOrderId: event.target.value || undefined } : item))} disabled={processing || availableOrders.length === 0}><option value="">Tentar localizar após a leitura</option>{availableOrders.map((order) => <option key={order.id} value={order.id}>{order.billing_type === 'direct' ? 'Direto' : 'Fibra'} · {order.order_number} · {order.supplier_name}</option>)}</select><small>{fileOrder ? `${fileOrder.billing_type === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'} · ${fileOrder.work_units?.name ?? 'Obra'}` : 'Vínculo automático se o número for identificado e único'}</small></label>}<span className={`status-pill ${tone}`}>{label}</span><button className="icon-button" aria-label={`Remover ${entry.file.name}`} onClick={() => setFiles((current) => current.filter((_, i) => i !== index))} disabled={processing}><X size={16} /></button></div>
         })}</div>}
         {processing && !demoMode && <div className="import-progress" role="status" aria-live="polite">
           <strong>{processedCount} de {files.length} arquivos processados · {activeCount} em andamento</strong>
           <span>{waitingCount > 0 ? `${waitingCount} na fila. ` : ''}Até dois PDFs/imagens são processados ao mesmo tempo; o restante aguarda a vez. O tempo e a etapa de cada arquivo aparecem na lista.</span>
         </div>}
-        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'O pedido padrão vale para a fila toda; troque o pedido em cada arquivo quando necessário. PDFs/imagens entram com até dois em paralelo.'} Confirme as obrigações e baixe um único Excel.</span><button className="button button-primary" onClick={processFiles} disabled={processing || (!demoMode && (pendingImportCount === 0 || pendingImportFiles.some((entry) => !orderForFile(entry))))}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : pendingImportCount === 0 ? 'Nenhum arquivo novo' : `Enviar ${pendingImportCount} arquivo${pendingImportCount === 1 ? '' : 's'} para leitura`} <ArrowRight size={16} /></button></div>}
+        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'Escolher o pedido antes do envio é opcional. Sem escolha, o vínculo é buscado pela referência lida; casos ambíguos ficam para conferência.'} Confirme as obrigações e baixe um único Excel.</span><button className="button button-primary" onClick={processFiles} disabled={processing || (!demoMode && pendingImportCount === 0)}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : pendingImportCount === 0 ? 'Nenhum arquivo novo' : `Enviar ${pendingImportCount} arquivo${pendingImportCount === 1 ? '' : 's'} para leitura`} <ArrowRight size={16} /></button></div>}
       </section>
     </>
   )

@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import type ExcelJS from 'exceljs'
-import { ArrowRight, Check, CircleDollarSign, ClipboardCheck, FileSpreadsheet, Plus, RefreshCw, ShieldCheck, Users, WalletCards } from 'lucide-react'
+import { ArrowRight, Check, CircleDollarSign, ClipboardCheck, ExternalLink, FileSpreadsheet, FileText, Plus, RefreshCw, ShieldCheck, Trash2, Users, WalletCards } from 'lucide-react'
 import { supabase } from './lib/supabase'
 import { guessOrderColumns, parseOrderAmountCents, parseOrderCsv, type OrderImportColumn, type OrderImportColumnMap, type ParsedOrderSheet } from './domain/order-import'
+import { readPurchaseOrderPdf, type ParsedPurchaseOrderPdf } from './domain/order-pdf-reader'
+import { mapConcurrent } from './domain/async-pool'
 
 type Unit = { id: string; name: string; kind: 'work' | 'headquarters'; active: boolean }
-type Order = { id: string; order_number: string; supplier_name: string; billing_type: 'fibra' | 'direct'; status: string; description: string | null; amount_cents: number | null; work_unit_id: string; work_units?: { name: string } }
+type Order = { id: string; order_number: string; supplier_name: string; billing_type: 'fibra' | 'direct'; status: string; description: string | null; amount_cents: number | null; work_unit_id: string; source_document_path?: string | null; source_document_name?: string | null; work_units?: { name: string } }
 type Props = { organizationId: string; userId: string; role: string; canAdmin: boolean; canWrite: boolean; canApprove: boolean; canFinance: boolean; onToast: (text: string) => void }
+type OrderPdfRow = { file: File; workUnitId: string; orderNumber: string; supplierName: string; billingType: 'fibra' | 'direct' | ''; amount: string; description: string; source: ParsedPurchaseOrderPdf['source'] | 'error'; error?: string }
 const money = (n: number | null) => n === null ? 'Sem previsão' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(n / 100)
 const MAX_ORDER_SHEET_BYTES = 10 * 1024 * 1024
 const MAX_ORDER_SHEET_ROWS = 2000
+const MAX_ORDER_PDF_BYTES = 50 * 1024 * 1024
 function client() { if (!supabase) throw new Error('SUPABASE_NOT_CONFIGURED'); return supabase }
 
 export function OrdersPage({ organizationId, userId, canWrite, onToast }: Props) {
@@ -25,12 +29,104 @@ export function OrdersPage({ organizationId, userId, canWrite, onToast }: Props)
   const [columns, setColumns] = useState<OrderImportColumnMap>({ orderNumber: null, supplier: null, amount: null, description: null })
   const [importError, setImportError] = useState('')
   const [importing, setImporting] = useState(false)
+  const [orderPdfs, setOrderPdfs] = useState<OrderPdfRow[]>([])
+  const [readingPdfs, setReadingPdfs] = useState(false)
+  const [pdfProgress, setPdfProgress] = useState({ done: 0, total: 0 })
+
+  const readOrderPdfs = async (selected: FileList | File[]) => {
+    if (!canWrite) return
+    const allSelected = Array.from(selected)
+    const oversized = allSelected.filter((file) => file.size > MAX_ORDER_PDF_BYTES)
+    const incoming = allSelected.filter((file) => /\.pdf$/i.test(file.name) && file.size <= MAX_ORDER_PDF_BYTES)
+    if (oversized.length) onToast(`${oversized.length} arquivo${oversized.length === 1 ? '' : 's'} acima de 50 MB não entrou no lote.`)
+    if (!incoming.length) { onToast('Selecione os pedidos em PDF que recebeu por e-mail.'); return }
+    if (incoming.length + orderPdfs.length > 600) { onToast('Selecione até 600 pedidos por lote. Você pode continuar no lote seguinte.'); return }
+    setReadingPdfs(true)
+    setPdfProgress({ done: 0, total: incoming.length })
+    const rows = await mapConcurrent(incoming, 1, async (file): Promise<OrderPdfRow> => {
+      try {
+        const parsed = await readPurchaseOrderPdf(file)
+        setPdfProgress((current) => ({ ...current, done: current.done + 1 }))
+        return {
+          file, workUnitId: importUnit || units[0]?.id || '', orderNumber: parsed.orderNumber,
+          supplierName: parsed.supplierName, billingType: parsed.billingType ?? '',
+          amount: parsed.amountCents === null ? '' : (parsed.amountCents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }),
+          description: parsed.description ?? '', source: parsed.source,
+        }
+      } catch (error) {
+        setPdfProgress((current) => ({ ...current, done: current.done + 1 }))
+        const code = error instanceof Error ? error.message : ''
+        return { file, workUnitId: importUnit || units[0]?.id || '', orderNumber: '', supplierName: '', billingType: '', amount: '', description: '', source: 'error', error: code === 'ORDER_PDF_PAGE_LIMIT_EXCEEDED' ? 'PDF com mais de 40 páginas; revise manualmente.' : 'Não foi possível ler este PDF. Confira se está íntegro e tente novamente.' }
+      }
+    })
+    setOrderPdfs((current) => [...current, ...rows])
+    setReadingPdfs(false)
+    const failed = rows.filter((row) => row.source === 'error').length
+    onToast(`${rows.length - failed} de ${rows.length} pedido${rows.length === 1 ? '' : 's'} lido${rows.length === 1 ? '' : 's'} localmente para conferência${failed ? `; ${failed} precisa${failed === 1 ? '' : 'm'} de revisão manual` : ''}.`)
+  }
+
+  const saveOrderPdfs = async () => {
+    const ready = orderPdfs.filter((row) => row.source !== 'error' && row.orderNumber.trim() && row.supplierName.trim() && row.billingType && row.workUnitId)
+    if (!ready.length) { onToast('Revise os campos obrigatórios: obra, número do pedido, fornecedor e modalidade.'); return }
+    const seen = new Set<string>()
+    const rowByKey = new Map<string, OrderPdfRow>()
+    let skipped = 0
+    const rows = ready.flatMap((row) => {
+      const key = `${row.workUnitId}:${row.orderNumber.trim().toLocaleLowerCase('pt-BR')}`
+      const amountCents = row.amount.trim() ? parseOrderAmountCents(row.amount) : null
+      if (seen.has(key) || (row.amount.trim() && amountCents === null)) { skipped += 1; return [] }
+      seen.add(key)
+      rowByKey.set(key, row)
+      return [{ organization_id: organizationId, work_unit_id: row.workUnitId, order_number: row.orderNumber.trim(), supplier_name: row.supplierName.trim(), description: row.description.trim() || null, amount_cents: amountCents, billing_type: row.billingType, created_by: userId }]
+    })
+    if (!rows.length) { onToast('Não há pedidos válidos para salvar. Confira valores e duplicidades.'); return }
+    setImporting(true)
+    try {
+      const db = client()
+      const { data, error } = await db.from('purchase_orders').upsert(rows, {
+        onConflict: 'organization_id,work_unit_id,order_number', ignoreDuplicates: true,
+      }).select('id,work_unit_id,order_number')
+      if (error) throw error
+      const saved = data?.length ?? 0
+      const created = (data ?? []) as Array<{ id: string; work_unit_id: string; order_number: string }>
+      const insertedIds = created.map((order) => order.id)
+      const uploadedPaths: string[] = []
+      try {
+        let uploadFailure: unknown
+        await mapConcurrent(created, 2, async (order) => {
+          if (uploadFailure) return
+          const key = `${order.work_unit_id}:${order.order_number.trim().toLocaleLowerCase('pt-BR')}`
+          const row = rowByKey.get(key)
+          try {
+            if (!row) throw new Error('ORDER_PDF_SOURCE_MISSING')
+            const safeName = row.file.name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^\.+/, '').slice(-160) || `pedido-${order.order_number}.pdf`
+            const storagePath = `${organizationId}/${order.work_unit_id}/${order.id}/order/${safeName}`
+            const upload = await db.storage.from('financial-documents').upload(storagePath, row.file, { contentType: 'application/pdf', upsert: false })
+            if (upload.error) throw upload.error
+            uploadedPaths.push(storagePath)
+            const update = await db.from('purchase_orders').update({ source_document_path: storagePath, source_document_name: row.file.name }).eq('id', order.id)
+            if (update.error) throw update.error
+          } catch (error) { uploadFailure ??= error }
+        })
+        if (uploadFailure) throw uploadFailure
+      } catch (storageError) {
+        if (uploadedPaths.length) await db.storage.from('financial-documents').remove(uploadedPaths)
+        if (insertedIds.length) await db.from('purchase_orders').delete().in('id', insertedIds)
+        throw storageError
+      }
+      await refresh()
+      setOrderPdfs([])
+      onToast(`${saved} pedido${saved === 1 ? '' : 's'} salvo${saved === 1 ? '' : 's'} com o PDF original privado; ${rows.length - saved + skipped} repetido${rows.length - saved + skipped === 1 ? '' : 's'} ou inválido${rows.length - saved + skipped === 1 ? '' : 's'} ignorado${rows.length - saved + skipped === 1 ? '' : 's'}.`)
+    } catch {
+      onToast('Não foi possível salvar o lote. Nenhum arquivo PDF foi enviado a um serviço externo; revise permissões e números repetidos.')
+    } finally { setImporting(false) }
+  }
 
   const refresh = async () => {
     const db = client()
     const [unitsResult, ordersResult] = await Promise.all([
       db.from('work_units').select('id,name,kind,active').eq('organization_id', organizationId).eq('active', true).order('name'),
-      db.from('purchase_orders').select('id,order_number,supplier_name,billing_type,status,description,amount_cents,work_unit_id,work_units(name)')
+      db.from('purchase_orders').select('id,order_number,supplier_name,billing_type,status,description,amount_cents,work_unit_id,source_document_path,source_document_name,work_units(name)')
         .eq('organization_id', organizationId).neq('status', 'cancelled').order('created_at', { ascending: false }),
     ])
     if (unitsResult.error) throw unitsResult.error
@@ -48,6 +144,19 @@ export function OrdersPage({ organizationId, userId, canWrite, onToast }: Props)
   }, [organizationId])
 
   const filtered = orders.filter((order) => order.billing_type === kind)
+  const openOrderPdf = async (order: Order) => {
+    if (!order.source_document_path) return
+    const tab = window.open('about:blank', '_blank')
+    try {
+      const { data, error } = await client().storage.from('financial-documents').createSignedUrl(order.source_document_path, 300)
+      if (error || !data?.signedUrl) throw error ?? new Error('SIGNED_URL_MISSING')
+      if (tab) tab.location.href = data.signedUrl
+      else window.location.href = data.signedUrl
+    } catch {
+      tab?.close()
+      onToast('Não foi possível abrir o PDF privado. Confira seu acesso à obra e tente novamente.')
+    }
+  }
   const create = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!form.work_unit_id || !form.order_number.trim() || !form.supplier_name.trim()) {
@@ -182,11 +291,21 @@ export function OrdersPage({ organizationId, userId, canWrite, onToast }: Props)
   )
 
   return <>
-    <div className="page-heading"><div><div className="eyebrow">PEDIDOS COMO ORIGEM</div><h1>Faturamento</h1><p>Cadastre os pedidos Fibra e Direto antes da leitura. Depois, vincule cada nota ao pedido correto.</p></div><span className="tag tag-review"><CircleDollarSign size={14}/>{orders.length} pedidos</span></div>
+    <div className="page-heading"><div><div className="eyebrow">PEDIDOS COMO ORIGEM</div><h1>Faturamento</h1><p>Comece pelos pedidos recebidos por e-mail. Importe os PDFs juntos, confira os dados lidos e vincule as notas quando forem emitidas.</p></div><span className="tag tag-review"><CircleDollarSign size={14}/>{orders.length} pedidos</span></div>
     <div className="workflow-switch"><button className={kind === 'fibra' ? 'selected' : ''} onClick={() => setKind('fibra')}>Faturamento Fibra</button><button className={kind === 'direct' ? 'selected' : ''} onClick={() => setKind('direct')}>Faturamento Direto</button></div>
     {!canWrite && <div className="import-note"><ShieldCheck size={17}/><span>Seu perfil pode consultar os pedidos, mas não pode cadastrar ou importar nesta unidade.</span></div>}
+    {canWrite && <section className="panel order-pdf-import">
+      <div className="panel-header"><div><div className="panel-kicker">IMPORTAÇÃO EM LOTE · COMEÇAR PELO PEDIDO</div><h2>Leia os pedidos em PDF</h2><p>Selecione vários anexos salvos do e-mail. O sistema tenta ler número, fornecedor, modalidade e valor; você confere e corrige antes de salvar.</p></div><FileText size={21}/></div>
+      <div className="order-pdf-controls"><label>Obra/unidade sugerida<select value={importUnit} onChange={(event) => setImportUnit(event.target.value)} disabled={!units.length || readingPdfs}><option value="">Selecione a obra/unidade</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.kind === 'headquarters' ? ' · Sede' : ''}</option>)}</select></label><label className="button button-primary"><FileText size={16}/>{readingPdfs ? `Lendo ${pdfProgress.done}/${pdfProgress.total}…` : 'Selecionar PDFs dos pedidos'}<input type="file" accept="application/pdf,.pdf" multiple disabled={!units.length || readingPdfs || importing} onChange={(event) => { const selected = event.currentTarget.files; event.currentTarget.value = ''; if (selected?.length) void readOrderPdfs(selected) }}/></label></div>
+      <p className="order-pdf-privacy">A leitura acontece no navegador e o PDF original fica no armazenamento privado da empresa. Nenhum pedido é salvo até você conferir e confirmar o lote. Limite: 600 PDFs por lote, 50 MB por arquivo e 40 páginas por PDF escaneado.</p>
+      {orderPdfs.length > 0 && <><div className="order-pdf-review-heading"><strong>Conferência do lote · {orderPdfs.length} arquivos</strong><span>Campos obrigatórios: obra, modalidade, número e fornecedor.</span></div><div className="order-pdf-review-list">{orderPdfs.map((row, index) => <article className="order-pdf-review-row" key={`${row.file.name}-${row.file.size}-${index}`}>
+        <div className="order-pdf-file"><FileText size={17}/><div><strong>{row.file.name}</strong><span>{(row.file.size / 1024 / 1024).toFixed(2)} MB · {row.source === 'local_ocr' ? 'OCR local' : row.source === 'pdf_text' ? 'texto do PDF' : row.error}</span></div><button className="icon-button" aria-label={`Remover ${row.file.name} do lote`} onClick={() => setOrderPdfs((current) => current.filter((_, rowIndex) => rowIndex !== index))} disabled={importing}><Trash2 size={16}/></button></div>
+        <div className="order-pdf-fields"><label>Obra/unidade<select value={row.workUnitId} onChange={(event) => setOrderPdfs((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, workUnitId: event.target.value } : item))}><option value="">Selecione</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.kind === 'headquarters' ? ' · Sede' : ''}</option>)}</select></label><label>Pedido<input value={row.orderNumber} onChange={(event) => setOrderPdfs((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, orderNumber: event.target.value } : item))} placeholder="Número lido no PDF" maxLength={100}/></label><label>Fornecedor<input value={row.supplierName} onChange={(event) => setOrderPdfs((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, supplierName: event.target.value } : item))} placeholder="Fornecedor" maxLength={240}/></label><label>Faturamento<select value={row.billingType} onChange={(event) => setOrderPdfs((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, billingType: event.target.value as 'fibra' | 'direct' | '' } : item))}><option value="">Conferir modalidade</option><option value="fibra">Fibra</option><option value="direct">Direto</option></select></label><label>Valor previsto<input inputMode="decimal" value={row.amount} onChange={(event) => setOrderPdfs((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, amount: event.target.value } : item))} placeholder="Opcional"/></label><label>Descrição do pedido<input value={row.description} onChange={(event) => setOrderPdfs((current) => current.map((item, rowIndex) => rowIndex === index ? { ...item, description: event.target.value } : item))} placeholder="Lida do documento, se identificada" maxLength={240}/></label></div>
+        {(row.source === 'error' || !row.orderNumber || !row.supplierName || !row.billingType) && <span className="order-pdf-needs-review">Confira os campos sem leitura antes de salvar.</span>}
+      </article>)}</div><div className="order-pdf-save"><span>Você pode corrigir os dados e remover anexos que não sejam pedidos.</span><button className="button button-primary" disabled={importing || readingPdfs || !units.length} onClick={() => void saveOrderPdfs()}>{importing ? 'Salvando pedidos…' : 'Confirmar e salvar pedidos'} <ArrowRight size={15}/></button></div></>}
+    </section>}
     {canWrite && <form className="panel workflow-form" onSubmit={create}>
-      <div className="panel-header"><div><div className="panel-kicker">{kind === 'direct' ? 'FATURAMENTO DIRETO' : 'FATURAMENTO FIBRA'}</div><h2>Novo pedido</h2><p>Informe o número e o fornecedor. Valor previsto e descrição podem ficar em branco.</p></div><Plus size={19}/></div>
+      <div className="panel-header"><div><div className="panel-kicker">CADASTRO MANUAL · ALTERNATIVA</div><h2>Novo pedido</h2><p>Use somente quando não houver um PDF do pedido para importar.</p></div><Plus size={19}/></div>
       <div className="workflow-fields">
         <label>Obra / unidade<select value={form.work_unit_id} onChange={(event) => setForm((current) => ({ ...current, work_unit_id: event.target.value }))} required><option value="">Selecione</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.kind === 'headquarters' ? ' · Sede' : ''}</option>)}</select></label>
         <label>Número do pedido<input value={form.order_number} onChange={(event) => setForm((current) => ({ ...current, order_number: event.target.value }))} required maxLength={100}/></label>
@@ -198,13 +317,13 @@ export function OrdersPage({ organizationId, userId, canWrite, onToast }: Props)
       <button className="button button-primary" disabled={saving || units.length === 0}>{saving ? 'Salvando…' : 'Cadastrar pedido'} <ArrowRight size={15}/></button>
     </form>}
     {canWrite && <section className="panel spreadsheet-import-panel">
-      <div className="panel-header"><div><div className="panel-kicker">ENTRADA EM LOTE</div><h2>Importar planilha de pedidos</h2><p>Importe a planilha da modalidade selecionada. As colunas de número e fornecedor são obrigatórias; Fibra e Direto entram separados.</p></div><FileSpreadsheet size={20}/></div>
+      <div className="panel-header"><div><div className="panel-kicker">ENTRADA ALTERNATIVA</div><h2>Importar planilha de pedidos</h2><p>Use esta opção apenas se já tiver uma planilha organizada. Para começar pelos arquivos recebidos por e-mail, importe os PDFs acima.</p></div><FileSpreadsheet size={20}/></div>
       <div className="spreadsheet-import-controls"><label>Obra / unidade<select value={importUnit} onChange={(event) => setImportUnit(event.target.value)} disabled={units.length === 0}><option value="">Selecione</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.kind === 'headquarters' ? ' · Sede' : ''}</option>)}</select></label><label className="button button-secondary"><FileSpreadsheet size={16}/>{sheetName || 'Selecionar CSV/XLSX'}<input type="file" accept=".csv,.xlsx" disabled={!units.length || importing} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void readSpreadsheet(file) }}/></label></div><p className="order-form-hint">Limite por arquivo: 10 MB e 2.000 pedidos. Fibra e Direto são importados separadamente.</p>
       {!sheet && !importError && <p className="order-form-hint">A modalidade atual é <strong>{kind === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'}</strong>. O sistema sugere os vínculos de coluna e permite revisá-los antes de salvar.</p>}
       {importError && <div className="review-warning" role="alert"><ShieldCheck size={16}/><span>{importError}</span></div>}
       {sheet && <><div className="spreadsheet-column-map">{columnSelector('orderNumber', 'Número do pedido')}{columnSelector('supplier', 'Fornecedor')}{columnSelector('amount', 'Valor previsto', true)}{columnSelector('description', 'Descrição', true)}</div><div className="spreadsheet-preview-list"><strong>Prévia · {sheet.rows.length} linhas</strong>{sheet.rows.slice(0, 5).map((row, index) => <div key={index}><span>{columns.orderNumber === null ? 'Pedido não mapeado' : row[columns.orderNumber] || 'Sem número'}</span><span>{columns.supplier === null ? 'Fornecedor não mapeado' : row[columns.supplier] || 'Sem fornecedor'}</span><strong>{columns.amount === null ? 'Sem previsão' : row[columns.amount] || '—'}</strong></div>)}{sheet.rows.length > 5 && <small>+ {sheet.rows.length - 5} linhas na planilha</small>}</div><button className="button button-primary" onClick={() => void importSpreadsheet()} disabled={importing || !importUnit}>{importing ? 'Importando pedidos…' : `Importar para ${kind === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'}`} <ArrowRight size={15}/></button></>}
     </section>}
-    <div className="workflow-cards">{loading ? <div className="panel">Carregando pedidos…</div> : filtered.length === 0 ? <div className="panel order-empty-card"><CircleDollarSign size={22}/><div><strong>Nenhum pedido de {kind === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'} cadastrado</strong><span>Cadastre um pedido acima ou importe a planilha para liberar a leitura das notas.</span></div></div> : filtered.map((order) => <article className="panel workflow-order" key={order.id}><div><span className={`billing-badge ${order.billing_type}`}>{order.billing_type === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'}</span><h3>Pedido {order.order_number}</h3><p>{order.supplier_name} · {order.work_units?.name ?? units.find((unit) => unit.id === order.work_unit_id)?.name ?? 'Unidade'}</p>{order.description && <small>{order.description}</small>}</div><div className="workflow-order-meta"><strong>{money(order.amount_cents)}</strong><span>{order.status === 'billed' ? 'Faturado' : order.status === 'partially_billed' ? 'Parcial' : 'Em andamento'}</span></div></article>)}</div>
+    <div className="workflow-cards">{loading ? <div className="panel">Carregando pedidos…</div> : filtered.length === 0 ? <div className="panel order-empty-card"><CircleDollarSign size={22}/><div><strong>Nenhum pedido de {kind === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'} cadastrado</strong><span>Importe aqui os PDFs dos pedidos recebidos por e-mail. O cadastro manual e a planilha ficam como alternativas.</span></div></div> : filtered.map((order) => <article className="panel workflow-order" key={order.id}><div><span className={`billing-badge ${order.billing_type}`}>{order.billing_type === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'}</span><h3>Pedido {order.order_number}</h3><p>{order.supplier_name} · {order.work_units?.name ?? units.find((unit) => unit.id === order.work_unit_id)?.name ?? 'Unidade'}</p>{order.description && <small>{order.description}</small>}{order.source_document_path && <button className="text-button" onClick={() => void openOrderPdf(order)}><ExternalLink size={14}/> Abrir PDF do pedido</button>}</div><div className="workflow-order-meta"><strong>{money(order.amount_cents)}</strong><span>{order.status === 'billed' ? 'Faturado' : order.status === 'partially_billed' ? 'Parcial' : 'Em andamento'}</span></div></article>)}</div>
   </>
 }
 
