@@ -167,6 +167,7 @@ export interface ObligationRecord {
   orderNumber: string | null
   issueDate: string | null
   createdAt: string
+  billingType?: 'fibra' | 'direct' | null
   installments: InstallmentRecord[]
 }
 

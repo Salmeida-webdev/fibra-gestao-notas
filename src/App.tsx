@@ -16,6 +16,7 @@ import { editableFieldsFor, isReviewConfirmable, obligationFromReview, parseEdit
 import { extractPdfTextPages, summarizePdfTextPages, type PdfTextLayerSummary } from './domain/pdf-text-reader'
 import { parseFiscalXml } from './domain/xml-reader'
 import { mapConcurrent } from './domain/async-pool'
+import { parseMoneyCents } from './domain/money'
 import { ApprovalsPage, OrdersPage, ReconciliationPage, WorkAccessPage } from './WorkflowPages'
 import { BadgeCheck, ShoppingCart } from 'lucide-react'
 import type { InstallmentRecord, ObligationRecord, ReviewDraft, ReviewedFieldValues } from './domain/types'
@@ -491,10 +492,12 @@ function App() {
             onToast={showToast}
             onParsedDrafts={handleParsedDrafts}
             demoMode={demoMode}
+            onOpenOrders={() => openPage('orders')}
+            onOpenSettings={() => openPage('settings')}
             liveContext={!demoMode && user && workspace ? {
               organizationId: workspace.organization.id,
               userId: user.id,
-              canWrite,
+              canWrite: canWrite || workRoles.includes('operator') || workRoles.includes('manager'),
             } : null}
           />}
           {page === 'approvals' && !demoMode && user && workspace && <ApprovalsPage organizationId={workspace.organization.id} userId={user.id} role={workspace.role} canAdmin={canAdmin} canWrite={canWrite} canApprove={canApprove} canFinance={canFinance} onToast={showToast} />}
@@ -666,6 +669,7 @@ function ReviewTable({ items, compact = false, onReview }: { items: ReviewDraft[
 
 interface SelectedImportFile {
   file: File
+  purchaseOrderId?: string
   status: 'selected' | 'uploading' | 'reading' | 'saving' | 'read' | 'manual_review' | 'pdf_text' | 'pdf_mixed' | 'pdf_scan' | 'ocr_pending' | 'duplicate' | 'error'
   processingStartedAt?: number
   pdfSummary?: PdfTextLayerSummary
@@ -678,11 +682,14 @@ interface LiveImportContext {
 }
 
 type ImportOrderOption = { id: string; work_unit_id: string; order_number: string; supplier_name: string; billing_type: 'fibra' | 'direct'; work_units?: { name: string } }
+type ImportUnitOption = { id: string; name: string; kind: 'work' | 'headquarters' }
 
-function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
+function ImportPage({ onToast, onParsedDrafts, demoMode, onOpenOrders, onOpenSettings, liveContext }: {
   onToast: (message: string) => void
   onParsedDrafts: (drafts: ReviewDraft[]) => void | Promise<void>
   demoMode: boolean
+  onOpenOrders: () => void
+  onOpenSettings: () => void
   liveContext: LiveImportContext | null
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
@@ -690,8 +697,14 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   const [dragging, setDragging] = useState(false)
   const [processing, setProcessing] = useState(false)
   const [availableOrders, setAvailableOrders] = useState<ImportOrderOption[]>([])
+  const [units, setUnits] = useState<ImportUnitOption[]>([])
+  const [ordersLoading, setOrdersLoading] = useState(false)
+  const [quickOrderOpen, setQuickOrderOpen] = useState(false)
+  const [quickOrderSaving, setQuickOrderSaving] = useState(false)
+  const [quickOrder, setQuickOrder] = useState({ workUnitId: '', orderNumber: '', supplierName: '', amount: '', description: '', billingType: 'fibra' as 'fibra' | 'direct' })
   const [selectedOrderId, setSelectedOrderId] = useState('')
   const selectedOrder = availableOrders.find((order) => order.id === selectedOrderId)
+  const orderForFile = (entry: SelectedImportFile) => availableOrders.find((order) => order.id === (entry.purchaseOrderId || selectedOrderId))
   const [clockNow, setClockNow] = useState(0)
   useEffect(() => {
     if (!processing) return
@@ -701,15 +714,68 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   useEffect(() => {
     if (!liveContext || !supabase) return
     let active = true
-    void supabase.from('purchase_orders').select('id,work_unit_id,order_number,supplier_name,billing_type,work_units(name)')
-      .eq('organization_id', liveContext.organizationId).in('status', ['open','partially_billed'])
-      .order('created_at', { ascending: false }).then(({ data, error }) => {
+    setOrdersLoading(true)
+    void Promise.all([
+      supabase.from('purchase_orders').select('id,work_unit_id,order_number,supplier_name,billing_type,work_units(name)')
+        .eq('organization_id', liveContext.organizationId).in('status', ['open','partially_billed'])
+        .order('created_at', { ascending: false }),
+      supabase.from('work_units').select('id,name,kind').eq('organization_id', liveContext.organizationId).eq('active', true).order('name'),
+    ]).then(([ordersResult, unitsResult]) => {
         if (!active) return
-        if (error) { onToast('Não foi possível carregar pedidos para vincular as notas.'); return }
-        setAvailableOrders((data ?? []) as unknown as ImportOrderOption[])
+        if (ordersResult.error || unitsResult.error) { onToast('Não foi possível carregar pedidos e obras. Atualize a página e tente novamente.'); return }
+        const orderRows = (ordersResult.data ?? []) as unknown as ImportOrderOption[]
+        const unitRows = (unitsResult.data ?? []) as ImportUnitOption[]
+        setAvailableOrders(orderRows)
+        setUnits(unitRows)
+        setQuickOrder((current) => ({ ...current, workUnitId: current.workUnitId || unitRows[0]?.id || '' }))
+        setSelectedOrderId((current) => current || orderRows[0]?.id || '')
       })
+      .catch(() => { if (active) onToast('Não foi possível carregar pedidos e obras.') })
+      .finally(() => { if (active) setOrdersLoading(false) })
     return () => { active = false }
   }, [liveContext?.organizationId])
+
+  const createQuickOrder = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!liveContext || !supabase || !liveContext.canWrite || !quickOrder.workUnitId) {
+      onToast('Escolha uma obra ou Sede e confira sua permissão para cadastrar pedidos.')
+      return
+    }
+    if (!quickOrder.orderNumber.trim() || !quickOrder.supplierName.trim()) {
+      onToast('Informe o número do pedido e o fornecedor. Valor e descrição são opcionais.')
+      return
+    }
+    const amountCents = quickOrder.amount.trim() ? parseMoneyCents(quickOrder.amount) : null
+    if (quickOrder.amount.trim() && (amountCents === null || amountCents < 0)) {
+      onToast('Confira o valor previsto ou deixe o campo em branco.')
+      return
+    }
+    setQuickOrderSaving(true)
+    try {
+      const { data, error } = await supabase.from('purchase_orders').insert({
+        organization_id: liveContext.organizationId,
+        work_unit_id: quickOrder.workUnitId,
+        order_number: quickOrder.orderNumber.trim(),
+        supplier_name: quickOrder.supplierName.trim(),
+        description: quickOrder.description.trim() || null,
+        amount_cents: amountCents,
+        billing_type: quickOrder.billingType,
+        created_by: liveContext.userId,
+      }).select('id,work_unit_id,order_number,supplier_name,billing_type,work_units(name)').single()
+      if (error) throw error
+      const created = data as unknown as ImportOrderOption
+      setAvailableOrders((current) => [created, ...current])
+      setSelectedOrderId(created.id)
+      setFiles((current) => current.map((entry) => entry.purchaseOrderId ? entry : { ...entry, purchaseOrderId: created.id }))
+      setQuickOrder((current) => ({ ...current, orderNumber: '', supplierName: '', amount: '', description: '' }))
+      setQuickOrderOpen(false)
+      onToast('Pedido cadastrado e selecionado para os arquivos sem vínculo. A leitura vai preencher os dados da nota para conferência.')
+    } catch {
+      onToast('Não foi possível cadastrar esse pedido. Verifique a obra e se o número já existe nela.')
+    } finally {
+      setQuickOrderSaving(false)
+    }
+  }
   const updateFileStatus = (file: File, status: SelectedImportFile['status']) => {
     setFiles((current) => current.map((item) => item.file === file
       ? { ...item, status, ...(status === 'uploading' ? { processingStartedAt: Date.now() } : {}) }
@@ -743,8 +809,9 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
       onToast('Seu perfil pode consultar dados, mas não pode importar documentos.')
       return
     }
-    if (liveContext && !demoMode && !selectedOrder) {
-      onToast('Selecione o pedido de origem antes de enviar os documentos.')
+    const pendingFiles = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review' && entry.status !== 'duplicate')
+    if (liveContext && !demoMode && pendingFiles.some((entry) => !orderForFile(entry))) {
+      onToast('Escolha o pedido de cada nota antes de iniciar a leitura. Você pode definir um pedido padrão acima e trocar nos arquivos que forem diferentes.')
       return
     }
 
@@ -813,6 +880,7 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
       const nonXmlFiles = liveFiles.filter((item) => !item.file.name.toLocaleLowerCase('pt-BR').endsWith('.xml'))
       const results = await mapConcurrent(liveFiles, 2, async (entry) => {
         const key = `${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`
+        const fileOrder = orderForFile(entry)
         updateFileStatus(entry.file, 'uploading')
         try {
           let parsed: ReviewDraft[]
@@ -827,16 +895,16 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
               userId: liveContext!.userId,
               file: entry.file,
               draft,
-              workUnitId: selectedOrder!.work_unit_id,
-              purchaseOrderId: selectedOrder!.id,
+              workUnitId: fileOrder!.work_unit_id,
+              purchaseOrderId: fileOrder!.id,
             })]
           } else {
             parsed = await uploadAndProcessDocument({
               organizationId: liveContext!.organizationId,
               userId: liveContext!.userId,
               file: entry.file,
-              workUnitId: selectedOrder!.work_unit_id,
-              purchaseOrderId: selectedOrder!.id,
+              workUnitId: fileOrder!.work_unit_id,
+              purchaseOrderId: fileOrder!.id,
               onProgress: (stage) => updateFileStatus(entry.file, stage),
             })
           }
@@ -890,12 +958,30 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
   const waitingCount = files.filter((entry) => entry.status === 'selected').length
   const processedCount = Math.max(0, files.length - waitingCount - activeCount)
   const pendingImportCount = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review' && entry.status !== 'duplicate').length
+  const pendingImportFiles = files.filter((entry) => entry.status !== 'read' && entry.status !== 'manual_review' && entry.status !== 'duplicate')
 
   return (
     <>
       <div className="page-heading"><div><div className="eyebrow">ENTRADA DE DOCUMENTOS</div><h1>Importar documentos</h1><p>Selecione várias notas, faturas e boletos de uma vez; cada arquivo entra na fila para conferência.</p></div><span className="tag tag-demo"><Sparkles size={14} />{demoMode ? 'Prévia' : 'Leitura controlada'}</span></div>
       <div className="import-layout">
-        {!demoMode && liveContext && <section className="panel import-order-select"><div><div className="panel-kicker">PEDIDO DE FATURAMENTO</div><h2>Selecione o pedido antes de importar</h2><p>O sistema usará a modalidade informada no pedido, sem tentar adivinhar se é Faturamento Fibra ou Direto.</p></div><label>Pedido e obra<select value={selectedOrderId} onChange={(event) => setSelectedOrderId(event.target.value)} disabled={processing} required><option value="">Escolha o pedido</option>{availableOrders.map((order) => <option key={order.id} value={order.id}>{order.billing_type === 'direct' ? 'Direto' : 'Fibra'} · {order.order_number} · {order.supplier_name} · {order.work_units?.name ?? 'Obra'}</option>)}</select></label>{selectedOrder&&<span className={`billing-badge ${selectedOrder.billing_type}`}>{selectedOrder.billing_type==='direct'?'Faturamento Direto':'Faturamento Fibra'} · {selectedOrder.work_units?.name??'Obra'}</span>}</section>}
+        {!demoMode && liveContext && <section className="panel import-order-select">
+          <div><div className="panel-kicker">PEDIDO DE FATURAMENTO</div><h2>Vincule cada nota ao pedido</h2><p>O pedido define Fibra ou Direto e a obra. O valor da nota será lido do arquivo e conferido na revisão.</p></div>
+          <label>Pedido padrão<select value={selectedOrderId} onChange={(event) => setSelectedOrderId(event.target.value)} disabled={processing || ordersLoading || availableOrders.length === 0}><option value="">{ordersLoading ? 'Carregando pedidos…' : 'Nenhum pedido disponível'}</option>{availableOrders.map((order) => <option key={order.id} value={order.id}>{order.billing_type === 'direct' ? 'Direto' : 'Fibra'} · {order.order_number} · {order.supplier_name} · {order.work_units?.name ?? 'Obra'}</option>)}</select></label>
+          {selectedOrder && <span className={`billing-badge ${selectedOrder.billing_type}`}>{selectedOrder.billing_type === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'} · {selectedOrder.work_units?.name ?? 'Obra'}</span>}
+          {!ordersLoading && availableOrders.length === 0 && <div className="import-order-empty" role="status"><strong>Nenhum pedido cadastrado ainda</strong><span>Cadastre um pedido para liberar a leitura. Valor e descrição do pedido são opcionais; o sistema lê os dados e o valor da nota no PDF/XML.</span><div><button className="button button-primary button-small" onClick={() => setQuickOrderOpen(true)} disabled={!liveContext.canWrite || units.length === 0}>Cadastrar pedido agora</button><button className="text-button" onClick={onOpenOrders}>Abrir faturamento e importar pedidos</button>{units.length === 0 && <button className="text-button" onClick={onOpenSettings}>Cadastrar obra/Sede</button>}</div></div>}
+          {!ordersLoading && availableOrders.length > 0 && <p className="import-order-hint">Se os arquivos forem de pedidos diferentes, escolha o pedido correspondente em cada linha da fila.</p>}
+        </section>}
+        {quickOrderOpen && liveContext && <section className="panel quick-order-panel"><div className="panel-header"><div><div className="panel-kicker">CADASTRO RÁPIDO</div><h2>Novo pedido para liberar a leitura</h2><p>Informe o número e o fornecedor. Valor previsto e descrição podem ficar em branco.</p></div><button className="icon-button" aria-label="Fechar cadastro rápido" onClick={() => setQuickOrderOpen(false)} disabled={quickOrderSaving}><X size={17}/></button></div>
+          {units.length === 0 ? <div className="import-order-empty"><span>Cadastre uma obra ou Sede antes de criar o pedido.</span><button className="button button-secondary button-small" onClick={onOpenSettings}>Abrir Administração</button></div> : <form className="quick-order-fields" onSubmit={(event) => void createQuickOrder(event)}>
+            <label>Obra / unidade<select value={quickOrder.workUnitId} onChange={(event) => setQuickOrder((current) => ({ ...current, workUnitId: event.target.value }))} required><option value="">Selecione</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.kind === 'headquarters' ? ' · Sede' : ''}</option>)}</select></label>
+            <label>Modalidade<select value={quickOrder.billingType} onChange={(event) => setQuickOrder((current) => ({ ...current, billingType: event.target.value as 'fibra' | 'direct' }))}><option value="fibra">Faturamento Fibra</option><option value="direct">Faturamento Direto</option></select></label>
+            <label>Número do pedido<input value={quickOrder.orderNumber} onChange={(event) => setQuickOrder((current) => ({ ...current, orderNumber: event.target.value }))} required maxLength={100}/></label>
+            <label>Fornecedor<input value={quickOrder.supplierName} onChange={(event) => setQuickOrder((current) => ({ ...current, supplierName: event.target.value }))} required maxLength={240}/></label>
+            <label>Valor previsto do pedido <span className="field-optional">opcional</span><input inputMode="decimal" placeholder="Pode deixar em branco" value={quickOrder.amount} onChange={(event) => setQuickOrder((current) => ({ ...current, amount: event.target.value }))}/></label>
+            <label>Descrição <span className="field-optional">opcional</span><input placeholder="Pode deixar em branco" value={quickOrder.description} onChange={(event) => setQuickOrder((current) => ({ ...current, description: event.target.value }))}/></label>
+            <div className="quick-order-footer"><span>A leitura do PDF/XML preencherá os dados e o valor da nota na revisão.</span><button className="button button-primary" disabled={quickOrderSaving}>{quickOrderSaving ? 'Salvando pedido…' : 'Salvar e selecionar'} <ArrowRight size={15}/></button></div>
+          </form>}
+        </section>}
         <div className={`upload-zone ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); addFiles(event.dataTransfer.files) }}>
           <div className="upload-illustration"><CloudUpload size={30} strokeWidth={1.6} /></div>
           <h2>Arraste seus arquivos para cá</h2><p>ou escolha os documentos no computador</p>
@@ -936,13 +1022,14 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, liveContext }: {
           const isActive = entry.status === 'uploading' || entry.status === 'reading' || entry.status === 'saving'
           const tone = entry.status === 'read' ? 'paid' : entry.status === 'error' ? 'overdue' : isActive || entry.status === 'manual_review' ? 'soon' : 'neutral'
           const pdfDetail = entry.pdfSummary ? ` · ${entry.pdfSummary.pageCount} pág. · ${entry.pdfSummary.pagesWithText} com texto · ${entry.pdfSummary.pagesWithoutText} sem texto` : ''
-          return <div className="selected-file" key={`${entry.file.name}-${index}`}><span className="file-icon"><FileText size={17} /></span><div><strong>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(2)} MB · {entry.file.type || 'tipo não informado'}{pdfDetail}</span></div><span className={`status-pill ${tone}`}>{label}</span><button className="icon-button" aria-label={`Remover ${entry.file.name}`} onClick={() => setFiles((current) => current.filter((_, i) => i !== index))} disabled={processing}><X size={16} /></button></div>
+          const fileOrder = orderForFile(entry)
+          return <div className="selected-file" key={`${entry.file.name}-${index}`}><span className="file-icon"><FileText size={17} /></span><div><strong>{entry.file.name}</strong><span>{(entry.file.size / 1024 / 1024).toFixed(2)} MB · {entry.file.type || 'tipo não informado'}{pdfDetail}</span></div>{!demoMode && liveContext && <label className="selected-file-order">Pedido desta nota<select value={entry.purchaseOrderId ?? ''} onChange={(event) => setFiles((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, purchaseOrderId: event.target.value || undefined } : item))} disabled={processing || availableOrders.length === 0}><option value="">Usar pedido padrão{selectedOrder ? ` · ${selectedOrder.order_number}` : ''}</option>{availableOrders.map((order) => <option key={order.id} value={order.id}>{order.billing_type === 'direct' ? 'Direto' : 'Fibra'} · {order.order_number} · {order.supplier_name}</option>)}</select><small>{fileOrder ? `${fileOrder.billing_type === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'} · ${fileOrder.work_units?.name ?? 'Obra'}` : 'Pedido necessário antes da leitura'}</small></label>}<span className={`status-pill ${tone}`}>{label}</span><button className="icon-button" aria-label={`Remover ${entry.file.name}`} onClick={() => setFiles((current) => current.filter((_, i) => i !== index))} disabled={processing}><X size={16} /></button></div>
         })}</div>}
         {processing && !demoMode && <div className="import-progress" role="status" aria-live="polite">
           <strong>{processedCount} de {files.length} arquivos processados · {activeCount} em andamento</strong>
           <span>{waitingCount > 0 ? `${waitingCount} na fila. ` : ''}Até dois PDFs/imagens são processados ao mesmo tempo; o restante aguarda a vez. O tempo e a etapa de cada arquivo aparecem na lista.</span>
         </div>}
-        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'Selecione 3 ou 4 arquivos juntos; PDFs/imagens entram na fila, com até dois em paralelo.'} Confirme as obrigações e baixe um único Excel com todas as confirmadas.</span><button className="button button-primary" onClick={processFiles} disabled={processing || (!demoMode && pendingImportCount === 0)}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : pendingImportCount === 0 ? 'Nenhum arquivo novo' : `Enviar ${pendingImportCount} arquivo${pendingImportCount === 1 ? '' : 's'} para leitura`} <ArrowRight size={16} /></button></div>}
+        {files.length > 0 && <div className="selected-files-footer"><span><ShieldCheck size={16} />{demoMode ? 'Na prévia, vários XML podem ser analisados de uma vez.' : 'O pedido padrão vale para a fila toda; troque o pedido em cada arquivo quando necessário. PDFs/imagens entram com até dois em paralelo.'} Confirme as obrigações e baixe um único Excel.</span><button className="button button-primary" onClick={processFiles} disabled={processing || (!demoMode && (pendingImportCount === 0 || pendingImportFiles.some((entry) => !orderForFile(entry))))}>{processing ? 'Processando arquivos…' : demoMode ? 'Analisar localmente' : pendingImportCount === 0 ? 'Nenhum arquivo novo' : `Enviar ${pendingImportCount} arquivo${pendingImportCount === 1 ? '' : 's'} para leitura`} <ArrowRight size={16} /></button></div>}
       </section>
     </>
   )
@@ -1244,9 +1331,10 @@ function ReportsPage({ obligations, dueSoonDays, onToast }: { obligations: Oblig
   const [from, setFrom] = useState('')
   const [through, setThrough] = useState('')
   const [dateField, setDateField] = useState<'dueDate' | 'issueDate'>('dueDate')
+  const [billingType, setBillingType] = useState<'all' | 'fibra' | 'direct'>('all')
   const [working, setWorking] = useState(false)
   const rangeIsValid = !from || !through || from <= through
-  const exportRows = buildExportRows(obligations, { from: from || null, through: through || null, dateField })
+  const exportRows = buildExportRows(obligations, { from: from || null, through: through || null, dateField, billingType })
   const previewRows = exportRows.slice(0, 5)
   const handleExport = async () => {
     if (!rangeIsValid || exportRows.length === 0) return
@@ -1263,16 +1351,17 @@ function ReportsPage({ obligations, dueSoonDays, onToast }: { obligations: Oblig
   return (
     <>
       <div className="page-heading"><div><div className="eyebrow">DADOS PARA ANÁLISE</div><h1>Relatórios e Excel</h1><p>Exporte várias obrigações confirmadas em um único arquivo. Sem datas, entram todas.</p></div></div>
-      <div className="reports-layout"><section className="panel report-filters"><div className="panel-kicker">CONFIGURAR EXPORTAÇÃO</div><h2>Escolha o período</h2><p>O intervalo filtra por vencimento ou emissão. Deixe as datas em branco para incluir tudo que já foi confirmado.</p>
+      <div className="reports-layout"><section className="panel report-filters"><div className="panel-kicker">CONFIGURAR EXPORTAÇÃO</div><h2>Escolha o período e faturamento</h2><p>Filtre por vencimento ou emissão e escolha se quer exportar Fibra, Direto ou ambos no mesmo arquivo.</p>
         <div className="field-row"><label className="form-field"><span>Data inicial</span><input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label><label className="form-field"><span>Data final</span><input type="date" value={through} onChange={(event) => setThrough(event.target.value)} /></label></div>
         {!rangeIsValid && <div className="review-warning export-range-warning" role="alert"><AlertCircle size={16} /><span>A data inicial precisa ser anterior ou igual à data final.</span></div>}
         <label className="form-field"><span>Filtrar por</span><select value={dateField} onChange={(event) => setDateField(event.target.value as 'dueDate' | 'issueDate')}><option value="dueDate">Data de vencimento</option><option value="issueDate">Data de emissão</option></select></label>
+        <label className="form-field"><span>Modalidade de faturamento</span><select value={billingType} onChange={(event) => setBillingType(event.target.value as 'all' | 'fibra' | 'direct')}><option value="all">Fibra e Direto</option><option value="fibra">Somente Faturamento Fibra</option><option value="direct">Somente Faturamento Direto</option></select></label>
         <button className="button button-primary full-button" onClick={handleExport} disabled={working || !rangeIsValid || exportRows.length === 0}><Download size={17} />{working ? 'Gerando Excel…' : `Baixar Excel · ${exportRows.length} linhas`}</button>
         {exportRows.length === 0 && <p className="export-empty-hint">Não há obrigações confirmadas neste período. Confirme documentos na fila para criar o relatório.</p>}
       </section>
-      <section className="panel report-preview"><div className="panel-header"><div><div className="panel-kicker">PRÉVIA DO ARQUIVO</div><h2>Uma planilha, vários documentos</h2><p>{exportRows.length} linha{exportRows.length === 1 ? '' : 's'} · uma linha por vencimento</p></div><span className="excel-mark">XLSX</span></div>
-        <div className="export-columns">{['Fornecedor', 'Documento', 'Pedido', 'Emissão', 'Vencimento', 'Valor', 'Situação', 'Pagamento'].map((column, index) => <div className="export-column" key={column}><span>{String(index + 1).padStart(2, '0')}</span>{column}</div>)}</div>
-        {previewRows.length > 0 ? <div className="excel-preview-scroll"><table className="excel-preview-table" aria-label="Prévia das linhas da exportação"><thead><tr><th>Fornecedor</th><th>Documento</th><th>Vencimento</th><th>Valor</th><th>Situação</th></tr></thead><tbody>{previewRows.map((row, index) => {
+      <section className="panel report-preview"><div className="panel-header"><div><div className="panel-kicker">PRÉVIA DO ARQUIVO</div><h2>Faturamento Fibra e Direto</h2><p>{exportRows.length} linha{exportRows.length === 1 ? '' : 's'} · uma linha por vencimento · ordenada por data</p></div><span className="excel-mark">XLSX</span></div>
+        <div className="export-columns">{['Fornecedor', 'Documento', 'Pedido', 'Modalidade', 'Emissão', 'Vencimento', 'Valor', 'Situação', 'Pagamento'].map((column, index) => <div className="export-column" key={column}><span>{String(index + 1).padStart(2, '0')}</span>{column}</div>)}</div>
+        {previewRows.length > 0 ? <div className="excel-preview-scroll"><table className="excel-preview-table" aria-label="Prévia das linhas da exportação"><thead><tr><th>Fornecedor</th><th>Documento</th><th>Modalidade</th><th>Vencimento</th><th>Valor</th><th>Situação</th></tr></thead><tbody>{previewRows.map((row, index) => {
           const previewStatus = row.status === 'Paga' || row.status === 'Cancelada'
             ? row.status
             : row.dueDate && row.dueDate < today
@@ -1281,7 +1370,7 @@ function ReportsPage({ obligations, dueSoonDays, onToast }: { obligations: Oblig
                 ? 'Vence em breve'
                 : 'Em aberto'
           const statusClass = previewStatus.toLocaleLowerCase('pt-BR').replace(/ /g, '-')
-          return <tr key={row.documentNumber + '-' + row.dueDate + '-' + index}><td>{row.supplier}</td><td>{row.documentNumber || '—'}</td><td>{formatExcelPreviewDate(row.dueDate)}</td><td>{formatMoney(row.amountCents)}</td><td><span className={'export-preview-status ' + statusClass}>{previewStatus}</span></td></tr>
+          return <tr key={row.documentNumber + '-' + row.dueDate + '-' + index}><td>{row.supplier}</td><td>{row.documentNumber || '—'}</td><td>{row.billingType}</td><td>{formatExcelPreviewDate(row.dueDate)}</td><td>{formatMoney(row.amountCents)}</td><td><span className={'export-preview-status ' + statusClass}>{previewStatus}</span></td></tr>
         })}</tbody></table>{exportRows.length > previewRows.length && <small className="excel-preview-more">+ {exportRows.length - previewRows.length} linhas no arquivo completo</small>}</div> : <div className="excel-preview-empty">As linhas das obrigações confirmadas aparecerão aqui antes do download.</div>}
         <div className="export-color-legend"><span><i className="legend-red" />Vencida</span><span><i className="legend-amber" />Vence em breve</span><span><i className="legend-green" />Paga</span></div>
         <div className="export-footnote"><ShieldCheck size={16} /><span>As cores também terão o texto da situação. Em cobrança única, o valor é o total do documento; em vários vencimentos, cada linha mostra o valor daquele vencimento.</span></div>

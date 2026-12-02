@@ -10,7 +10,8 @@ type OrganizationRow = { id: string; name: string; brand_primary_color: string |
 type DbInstallment = { id: string; installment_number: string | null; due_date: string | null; amount_cents: number | string; status: string; paid_at: string | null }
 type DbObligation = {
   id: string; supplier_name: string; document_number: string | null; order_number: string | null
-  issue_date: string | null; created_at: string; installments: DbInstallment[] | null
+  issue_date: string | null; created_at: string; billing_type?: 'fibra' | 'direct' | null
+  installments: DbInstallment[] | null
 }
 type DbDocument = {
   id: string; original_name: string; storage_path?: string; imported_at: string; status: string
@@ -99,6 +100,7 @@ function mapObligation(row: DbObligation): ObligationRecord {
     orderNumber: row.order_number,
     issueDate: row.issue_date,
     createdAt: row.created_at,
+    billingType: row.billing_type ?? null,
     installments,
   }
 }
@@ -120,7 +122,7 @@ export async function loadWorkspace(userId: string): Promise<WorkspaceSnapshot |
     db.from('organizations').select('id, name, brand_primary_color').eq('id', membership.organization_id).single(),
     db.from('organization_settings').select('due_soon_days').eq('organization_id', membership.organization_id).maybeSingle(),
     db.from('obligations')
-      .select('id, supplier_name, document_number, order_number, issue_date, created_at, installments(id, installment_number, due_date, amount_cents, status, paid_at)')
+      .select('id, supplier_name, document_number, order_number, issue_date, created_at, billing_type, installments(id, installment_number, due_date, amount_cents, status, paid_at)')
       .eq('organization_id', membership.organization_id)
       .neq('status', 'cancelled')
       .order('created_at', { ascending: false }),

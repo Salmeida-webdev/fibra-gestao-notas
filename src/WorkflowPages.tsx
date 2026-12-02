@@ -2,25 +2,209 @@ import { useEffect, useMemo, useState } from 'react'
 import type ExcelJS from 'exceljs'
 import { ArrowRight, Check, CircleDollarSign, ClipboardCheck, FileSpreadsheet, Plus, RefreshCw, ShieldCheck, Users, WalletCards } from 'lucide-react'
 import { supabase } from './lib/supabase'
+import { guessOrderColumns, parseOrderAmountCents, parseOrderCsv, type OrderImportColumn, type OrderImportColumnMap, type ParsedOrderSheet } from './domain/order-import'
 
 type Unit = { id: string; name: string; kind: 'work' | 'headquarters'; active: boolean }
 type Order = { id: string; order_number: string; supplier_name: string; billing_type: 'fibra' | 'direct'; status: string; description: string | null; amount_cents: number | null; work_unit_id: string; work_units?: { name: string } }
 type Props = { organizationId: string; userId: string; role: string; canAdmin: boolean; canWrite: boolean; canApprove: boolean; canFinance: boolean; onToast: (text: string) => void }
 const money = (n: number | null) => n === null ? 'Sem previsão' : new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(n / 100)
+const MAX_ORDER_SHEET_BYTES = 10 * 1024 * 1024
+const MAX_ORDER_SHEET_ROWS = 2000
 function client() { if (!supabase) throw new Error('SUPABASE_NOT_CONFIGURED'); return supabase }
 
 export function OrdersPage({ organizationId, userId, canWrite, onToast }: Props) {
-  const [units, setUnits] = useState<Unit[]>([]); const [orders, setOrders] = useState<Order[]>([]); const [kind, setKind] = useState<'fibra' | 'direct'>('fibra')
-  const [form, setForm] = useState({ work_unit_id: '', order_number: '', supplier_name: '', description: '', amount: '', billing_type: 'fibra' as 'fibra' | 'direct' })
-  const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false)
-  const refresh = async () => { const db = client(); const [u,o] = await Promise.all([db.from('work_units').select('id,name,kind,active').eq('organization_id',organizationId).eq('active',true).order('name'),db.from('purchase_orders').select('id,order_number,supplier_name,billing_type,status,description,amount_cents,work_unit_id,work_units(name)').eq('organization_id',organizationId).neq('status','cancelled').order('created_at',{ascending:false})]); if(u.error) throw u.error; if(o.error) throw o.error; setUnits(u.data as Unit[]); setOrders(o.data as unknown as Order[]); setForm(f=>({...f,work_unit_id:f.work_unit_id || u.data?.[0]?.id || ''})) }
-  useEffect(()=>{ void refresh().catch(()=>onToast('Não foi possível carregar pedidos e obras.')).finally(()=>setLoading(false)) },[organizationId])
-  const filtered = orders.filter(o=>o.billing_type===kind)
-  const create = async (event: React.FormEvent) => { event.preventDefault(); if(!form.work_unit_id||!form.order_number.trim()||!form.supplier_name.trim()){onToast('Informe obra, número do pedido e fornecedor.');return}; setSaving(true); try { const amount = form.amount.trim() ? Math.round(Number(form.amount.replace('.','').replace(',','.'))*100) : null; const {error}=await client().from('purchase_orders').insert({organization_id:organizationId,work_unit_id:form.work_unit_id,order_number:form.order_number.trim(),supplier_name:form.supplier_name.trim(),description:form.description.trim()||null,amount_cents:Number.isFinite(amount)?amount:null,billing_type:form.billing_type,created_by:userId}); if(error) throw error; setForm(f=>({...f,order_number:'',supplier_name:'',description:'',amount:''})); setKind(form.billing_type); await refresh(); onToast('Pedido cadastrado. Ele agora é o ponto de partida do faturamento.') } catch {onToast('Não foi possível salvar o pedido. Confira se o número já existe nessa obra.')} finally {setSaving(false)} }
-  return <><div className="page-heading"><div><div className="eyebrow">PEDIDOS COMO ORIGEM</div><h1>Faturamento</h1><p>Cadastre ou acompanhe os pedidos antes de importar notas. O tipo é definido no pedido e não pela leitura automática.</p></div><span className="tag tag-review"><CircleDollarSign size={14}/>{orders.length} pedidos</span></div>
-    <div className="workflow-switch"><button className={kind==='fibra'?'selected':''} onClick={()=>{setKind('fibra');setForm(f=>({...f,billing_type:'fibra'}))}}>Faturamento Fibra</button><button className={kind==='direct'?'selected':''} onClick={()=>{setKind('direct');setForm(f=>({...f,billing_type:'direct'}))}}>Faturamento Direto</button></div>
-    {canWrite&&<form className="panel workflow-form" onSubmit={create}><div className="panel-header"><div><h2>Novo pedido</h2><p>Escolha a modalidade explicitamente. As notas serão vinculadas a este pedido.</p></div><Plus size={19}/></div><div className="workflow-fields"><label>Obra / unidade<select value={form.work_unit_id} onChange={e=>setForm(f=>({...f,work_unit_id:e.target.value}))} required><option value="">Selecione</option>{units.map(u=><option key={u.id} value={u.id}>{u.name}{u.kind==='headquarters'?' · Sede':''}</option>)}</select></label><label>Modalidade<select value={form.billing_type} onChange={e=>setForm(f=>({...f,billing_type:e.target.value as 'fibra'|'direct'}))}><option value="fibra">Faturamento Fibra</option><option value="direct">Faturamento Direto</option></select></label><label>Número do pedido<input value={form.order_number} onChange={e=>setForm(f=>({...f,order_number:e.target.value}))} required maxLength={100}/></label><label>Fornecedor<input value={form.supplier_name} onChange={e=>setForm(f=>({...f,supplier_name:e.target.value}))} required maxLength={240}/></label><label>Valor previsto (opcional)<input inputMode="decimal" placeholder="0,00" value={form.amount} onChange={e=>setForm(f=>({...f,amount:e.target.value}))}/></label><label>Descrição<input value={form.description} onChange={e=>setForm(f=>({...f,description:e.target.value}))}/></label></div><button className="button button-primary" disabled={saving}>{saving?'Salvando…':'Cadastrar pedido'} <ArrowRight size={15}/></button></form>}
-    <div className="workflow-cards">{loading?<div className="panel">Carregando pedidos…</div>:filtered.length===0?<div className="panel empty-upload">Nenhum pedido nessa modalidade ainda.</div>:filtered.map(o=><article className="panel workflow-order" key={o.id}><div><span className={`billing-badge ${o.billing_type}`}>{o.billing_type==='direct'?'Faturamento Direto':'Faturamento Fibra'}</span><h3>Pedido {o.order_number}</h3><p>{o.supplier_name} · {o.work_units?.name ?? units.find(u=>u.id===o.work_unit_id)?.name ?? 'Unidade'}</p>{o.description&&<small>{o.description}</small>}</div><div className="workflow-order-meta"><strong>{money(o.amount_cents)}</strong><span>{o.status==='billed'?'Faturado':o.status==='partially_billed'?'Parcial':'Em andamento'}</span></div></article>)}</div>
+  const [units, setUnits] = useState<Unit[]>([])
+  const [orders, setOrders] = useState<Order[]>([])
+  const [kind, setKind] = useState<'fibra' | 'direct'>('fibra')
+  const [form, setForm] = useState({ work_unit_id: '', order_number: '', supplier_name: '', description: '', amount: '' })
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [importUnit, setImportUnit] = useState('')
+  const [sheet, setSheet] = useState<ParsedOrderSheet | null>(null)
+  const [sheetName, setSheetName] = useState('')
+  const [columns, setColumns] = useState<OrderImportColumnMap>({ orderNumber: null, supplier: null, amount: null, description: null })
+  const [importError, setImportError] = useState('')
+  const [importing, setImporting] = useState(false)
+
+  const refresh = async () => {
+    const db = client()
+    const [unitsResult, ordersResult] = await Promise.all([
+      db.from('work_units').select('id,name,kind,active').eq('organization_id', organizationId).eq('active', true).order('name'),
+      db.from('purchase_orders').select('id,order_number,supplier_name,billing_type,status,description,amount_cents,work_unit_id,work_units(name)')
+        .eq('organization_id', organizationId).neq('status', 'cancelled').order('created_at', { ascending: false }),
+    ])
+    if (unitsResult.error) throw unitsResult.error
+    if (ordersResult.error) throw ordersResult.error
+    const nextUnits = unitsResult.data as Unit[]
+    setUnits(nextUnits)
+    setOrders(ordersResult.data as unknown as Order[])
+    setImportUnit((current) => current || nextUnits[0]?.id || '')
+    setForm((current) => ({ ...current, work_unit_id: current.work_unit_id || nextUnits[0]?.id || '' }))
+  }
+
+  useEffect(() => {
+    void refresh().catch(() => onToast('Não foi possível carregar pedidos e obras.'))
+      .finally(() => setLoading(false))
+  }, [organizationId])
+
+  const filtered = orders.filter((order) => order.billing_type === kind)
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!form.work_unit_id || !form.order_number.trim() || !form.supplier_name.trim()) {
+      onToast('Informe obra, número do pedido e fornecedor. Valor previsto e descrição são opcionais.')
+      return
+    }
+    const amount = form.amount.trim() ? parseOrderAmountCents(form.amount) : null
+    if (form.amount.trim() && amount === null) {
+      onToast('Confira o valor previsto ou deixe o campo em branco.')
+      return
+    }
+    setSaving(true)
+    try {
+      const { error } = await client().from('purchase_orders').insert({
+        organization_id: organizationId, work_unit_id: form.work_unit_id,
+        order_number: form.order_number.trim(), supplier_name: form.supplier_name.trim(),
+        description: form.description.trim() || null, amount_cents: amount,
+        billing_type: kind, created_by: userId,
+      })
+      if (error) throw error
+      setForm((current) => ({ ...current, order_number: '', supplier_name: '', description: '', amount: '' }))
+      await refresh()
+      onToast('Pedido cadastrado. Agora selecione as notas para leitura.')
+    } catch {
+      onToast('Não foi possível salvar o pedido. Confira se o número já existe nessa obra.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const readSpreadsheet = async (file: File) => {
+    setImportError('')
+    setSheet(null)
+    try {
+      if (file.size > MAX_ORDER_SHEET_BYTES) throw new Error('A planilha excede o limite de 10 MB. Divida o arquivo em partes menores.')
+      let parsed: ParsedOrderSheet
+      if (/\.csv$/i.test(file.name)) {
+        parsed = parseOrderCsv(await file.text())
+        if (parsed.rows.length > MAX_ORDER_SHEET_ROWS) throw new Error(`A planilha excede o limite de ${MAX_ORDER_SHEET_ROWS} pedidos por importação.`)
+      } else if (/\.xlsx$/i.test(file.name)) {
+        const { default: ExcelJSRuntime } = await import('exceljs')
+        const workbook = new ExcelJSRuntime.Workbook()
+        await workbook.xlsx.load(await file.arrayBuffer())
+        const worksheet = workbook.worksheets[0]
+        if (!worksheet) throw new Error('Planilha sem aba com dados.')
+        if (worksheet.rowCount > MAX_ORDER_SHEET_ROWS + 1) throw new Error(`A planilha excede o limite de ${MAX_ORDER_SHEET_ROWS} pedidos por importação.`)
+        const values: string[][] = []
+        worksheet.eachRow({ includeEmpty: false }, (row) => {
+          const cells = (row.values as unknown[]).slice(1).map((value) => {
+            if (value === null || value === undefined) return ''
+            if (value instanceof Date) return value.toISOString().slice(0, 10)
+            if (typeof value === 'object') {
+              const cell = value as { text?: string; result?: unknown; richText?: Array<{ text: string }> }
+              if (cell.text) return cell.text
+              if (cell.richText) return cell.richText.map((part) => part.text).join('')
+              if (cell.result !== undefined) return String(cell.result ?? '')
+            }
+            return String(value)
+          })
+          if (cells.some((cell) => cell.trim())) values.push(cells)
+        })
+        if (values.length < 2) throw new Error('A planilha precisa ter cabeçalho e pelo menos uma linha.')
+        const bestHeaderIndex = values.findIndex((row) => {
+          const guessed = guessOrderColumns(row)
+          return guessed.orderNumber !== null && guessed.supplier !== null
+        })
+        const headerIndex = bestHeaderIndex >= 0 ? bestHeaderIndex : 0
+        const headers = values[headerIndex]
+        parsed = { headers, rows: values.slice(headerIndex + 1).map((row) => Array.from({ length: headers.length }, (_, index) => row[index] ?? '')) }
+      } else {
+        throw new Error('Envie uma planilha CSV ou XLSX.')
+      }
+      setSheet(parsed)
+      setSheetName(file.name)
+      setColumns(guessOrderColumns(parsed.headers))
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : 'Não foi possível ler a planilha.')
+    }
+  }
+
+  const importSpreadsheet = async () => {
+    if (!sheet || !importUnit || columns.orderNumber === null || columns.supplier === null) {
+      setImportError('Selecione a obra e identifique as colunas de número do pedido e fornecedor.')
+      return
+    }
+    const seen = new Set<string>()
+    const existing = new Set(orders.filter((order) => order.work_unit_id === importUnit)
+      .map((order) => order.order_number.trim().toLocaleLowerCase('pt-BR')))
+    let skipped = 0
+    const rows = sheet.rows.flatMap((row) => {
+      const orderNumber = row[columns.orderNumber!]?.trim() ?? ''
+      const supplierName = row[columns.supplier!]?.trim() ?? ''
+      const description = columns.description === null ? '' : row[columns.description]?.trim() ?? ''
+      const rawAmount = columns.amount === null ? '' : row[columns.amount]?.trim() ?? ''
+      const amountCents = rawAmount ? parseOrderAmountCents(rawAmount) : null
+      const key = orderNumber.toLocaleLowerCase('pt-BR')
+      if (!orderNumber || !supplierName || (rawAmount && amountCents === null) || existing.has(key) || seen.has(key)) {
+        skipped += 1
+        return []
+      }
+      seen.add(key)
+      return [{
+        organization_id: organizationId, work_unit_id: importUnit, order_number: orderNumber,
+        supplier_name: supplierName, description: description || null, amount_cents: amountCents,
+        billing_type: kind, created_by: userId,
+      }]
+    })
+    if (!rows.length) {
+      setImportError('Nenhum pedido válido para importar. Confira as colunas, a obra e os números repetidos.')
+      return
+    }
+    setImporting(true)
+    setImportError('')
+    try {
+      const { error } = await client().from('purchase_orders').insert(rows)
+      if (error) throw error
+      await refresh()
+      setSheet(null)
+      setSheetName('')
+      onToast(`${rows.length} pedido${rows.length === 1 ? '' : 's'} importado${rows.length === 1 ? '' : 's'} para Faturamento ${kind === 'direct' ? 'Direto' : 'Fibra'}${skipped ? `; ${skipped} linha${skipped === 1 ? '' : 's'} ignorada${skipped === 1 ? '' : 's'} por dados incompletos ou repetidos` : ''}.`)
+    } catch {
+      setImportError('Não foi possível salvar a planilha. Revise pedidos duplicados e permissões da obra.')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const columnSelector = (field: OrderImportColumn, label: string, optional = false) => (
+    <label key={field}>{label}{optional && <span className="field-optional">opcional</span>}<select value={columns[field] ?? ''} onChange={(event) => setColumns((current) => ({ ...current, [field]: event.target.value === '' ? null : Number(event.target.value) }))}>
+      <option value="">{optional ? 'Não importar' : 'Selecione a coluna'}</option>{sheet?.headers.map((header, index) => <option key={`${header}-${index}`} value={index}>{header || `Coluna ${index + 1}`}</option>)}
+    </select></label>
+  )
+
+  return <>
+    <div className="page-heading"><div><div className="eyebrow">PEDIDOS COMO ORIGEM</div><h1>Faturamento</h1><p>Cadastre os pedidos Fibra e Direto antes da leitura. Depois, vincule cada nota ao pedido correto.</p></div><span className="tag tag-review"><CircleDollarSign size={14}/>{orders.length} pedidos</span></div>
+    <div className="workflow-switch"><button className={kind === 'fibra' ? 'selected' : ''} onClick={() => setKind('fibra')}>Faturamento Fibra</button><button className={kind === 'direct' ? 'selected' : ''} onClick={() => setKind('direct')}>Faturamento Direto</button></div>
+    {!canWrite && <div className="import-note"><ShieldCheck size={17}/><span>Seu perfil pode consultar os pedidos, mas não pode cadastrar ou importar nesta unidade.</span></div>}
+    {canWrite && <form className="panel workflow-form" onSubmit={create}>
+      <div className="panel-header"><div><div className="panel-kicker">{kind === 'direct' ? 'FATURAMENTO DIRETO' : 'FATURAMENTO FIBRA'}</div><h2>Novo pedido</h2><p>Informe o número e o fornecedor. Valor previsto e descrição podem ficar em branco.</p></div><Plus size={19}/></div>
+      <div className="workflow-fields">
+        <label>Obra / unidade<select value={form.work_unit_id} onChange={(event) => setForm((current) => ({ ...current, work_unit_id: event.target.value }))} required><option value="">Selecione</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.kind === 'headquarters' ? ' · Sede' : ''}</option>)}</select></label>
+        <label>Número do pedido<input value={form.order_number} onChange={(event) => setForm((current) => ({ ...current, order_number: event.target.value }))} required maxLength={100}/></label>
+        <label>Fornecedor<input value={form.supplier_name} onChange={(event) => setForm((current) => ({ ...current, supplier_name: event.target.value }))} required maxLength={240}/></label>
+        <label>Valor previsto do pedido <span className="field-optional">opcional</span><input inputMode="decimal" placeholder="Pode deixar em branco" value={form.amount} onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))}/></label>
+        <label>Descrição <span className="field-optional">opcional</span><input placeholder="Pode deixar em branco" value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))}/></label>
+      </div>
+      <p className="order-form-hint">O valor da nota será lido do PDF/XML na importação e ficará disponível para conferência na revisão.</p>
+      <button className="button button-primary" disabled={saving || units.length === 0}>{saving ? 'Salvando…' : 'Cadastrar pedido'} <ArrowRight size={15}/></button>
+    </form>}
+    {canWrite && <section className="panel spreadsheet-import-panel">
+      <div className="panel-header"><div><div className="panel-kicker">ENTRADA EM LOTE</div><h2>Importar planilha de pedidos</h2><p>Importe a planilha da modalidade selecionada. As colunas de número e fornecedor são obrigatórias; Fibra e Direto entram separados.</p></div><FileSpreadsheet size={20}/></div>
+      <div className="spreadsheet-import-controls"><label>Obra / unidade<select value={importUnit} onChange={(event) => setImportUnit(event.target.value)} disabled={units.length === 0}><option value="">Selecione</option>{units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.kind === 'headquarters' ? ' · Sede' : ''}</option>)}</select></label><label className="button button-secondary"><FileSpreadsheet size={16}/>{sheetName || 'Selecionar CSV/XLSX'}<input type="file" accept=".csv,.xlsx" disabled={!units.length || importing} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void readSpreadsheet(file) }}/></label></div><p className="order-form-hint">Limite por arquivo: 10 MB e 2.000 pedidos. Fibra e Direto são importados separadamente.</p>
+      {!sheet && !importError && <p className="order-form-hint">A modalidade atual é <strong>{kind === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'}</strong>. O sistema sugere os vínculos de coluna e permite revisá-los antes de salvar.</p>}
+      {importError && <div className="review-warning" role="alert"><ShieldCheck size={16}/><span>{importError}</span></div>}
+      {sheet && <><div className="spreadsheet-column-map">{columnSelector('orderNumber', 'Número do pedido')}{columnSelector('supplier', 'Fornecedor')}{columnSelector('amount', 'Valor previsto', true)}{columnSelector('description', 'Descrição', true)}</div><div className="spreadsheet-preview-list"><strong>Prévia · {sheet.rows.length} linhas</strong>{sheet.rows.slice(0, 5).map((row, index) => <div key={index}><span>{columns.orderNumber === null ? 'Pedido não mapeado' : row[columns.orderNumber] || 'Sem número'}</span><span>{columns.supplier === null ? 'Fornecedor não mapeado' : row[columns.supplier] || 'Sem fornecedor'}</span><strong>{columns.amount === null ? 'Sem previsão' : row[columns.amount] || '—'}</strong></div>)}{sheet.rows.length > 5 && <small>+ {sheet.rows.length - 5} linhas na planilha</small>}</div><button className="button button-primary" onClick={() => void importSpreadsheet()} disabled={importing || !importUnit}>{importing ? 'Importando pedidos…' : `Importar para ${kind === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'}`} <ArrowRight size={15}/></button></>}
+    </section>}
+    <div className="workflow-cards">{loading ? <div className="panel">Carregando pedidos…</div> : filtered.length === 0 ? <div className="panel order-empty-card"><CircleDollarSign size={22}/><div><strong>Nenhum pedido de {kind === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'} cadastrado</strong><span>Cadastre um pedido acima ou importe a planilha para liberar a leitura das notas.</span></div></div> : filtered.map((order) => <article className="panel workflow-order" key={order.id}><div><span className={`billing-badge ${order.billing_type}`}>{order.billing_type === 'direct' ? 'Faturamento Direto' : 'Faturamento Fibra'}</span><h3>Pedido {order.order_number}</h3><p>{order.supplier_name} · {order.work_units?.name ?? units.find((unit) => unit.id === order.work_unit_id)?.name ?? 'Unidade'}</p>{order.description && <small>{order.description}</small>}</div><div className="workflow-order-meta"><strong>{money(order.amount_cents)}</strong><span>{order.status === 'billed' ? 'Faturado' : order.status === 'partially_billed' ? 'Parcial' : 'Em andamento'}</span></div></article>)}</div>
   </>
 }
 

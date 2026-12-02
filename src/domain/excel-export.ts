@@ -7,12 +7,14 @@ export interface ExportFilters {
   from: string | null
   through: string | null
   dateField: ExportDateField
+  billingType?: 'all' | 'fibra' | 'direct'
 }
 
 export interface ExportRow {
   supplier: string
   documentNumber: string
   orderNumber: string
+  billingType: string
   issueDate: string
   dueDate: string
   amountCents: number
@@ -31,6 +33,7 @@ export function buildExportRows(
 ): ExportRow[] {
   const rows: ExportRow[] = []
   for (const obligation of obligations) {
+    if (filters.billingType && filters.billingType !== 'all' && obligation.billingType !== filters.billingType) continue
     const matchingInstallments = obligation.installments.length
       ? obligation.installments
       : [{ id: 'sem-parcela', dueDate: null, amountCents: 0, status: 'open' as const, paidAt: null }]
@@ -41,6 +44,8 @@ export function buildExportRows(
         supplier: obligation.supplier,
         documentNumber: obligation.documentNumber ?? '',
         orderNumber: obligation.orderNumber ?? '',
+        billingType: obligation.billingType === 'direct' ? 'Faturamento Direto'
+          : obligation.billingType === 'fibra' ? 'Faturamento Fibra' : 'Não informado',
         issueDate: obligation.issueDate ?? '',
         dueDate: installment.dueDate ?? '',
         amountCents: installment.amountCents,
@@ -49,7 +54,13 @@ export function buildExportRows(
       })
     }
   }
-  return rows
+  return rows.sort((left, right) => {
+    if (!left.dueDate && right.dueDate) return 1
+    if (left.dueDate && !right.dueDate) return -1
+    return left.dueDate.localeCompare(right.dueDate)
+      || left.supplier.localeCompare(right.supplier, 'pt-BR')
+      || left.documentNumber.localeCompare(right.documentNumber, 'pt-BR')
+  })
 }
 
 export async function createExcelWorkbook(
@@ -60,10 +71,10 @@ export async function createExcelWorkbook(
   const workbook = new ExcelJSRuntime.Workbook()
   workbook.creator = 'FIBRA Gestão de Notas'
   workbook.created = new Date()
-  const sheet = workbook.addWorksheet('Obrigações', {
-    views: [{ state: 'frozen', ySplit: 1 }],
-  })
   const headerRow = options.logoBase64 ? 4 : 1
+  const sheet = workbook.addWorksheet('Obrigações', {
+    views: [{ state: 'frozen', ySplit: headerRow }],
+  })
   if (options.logoBase64) {
     const imageId = workbook.addImage({ base64: options.logoBase64, extension: 'png' })
     sheet.addImage(imageId, { tl: { col: 0, row: 0 }, ext: { width: 190, height: 48 } })
@@ -77,18 +88,21 @@ export async function createExcelWorkbook(
     sheet.getRow(3).height = 12
   }
 
-  sheet.columns = [
+  const columns = [
     { header: 'Fornecedor', key: 'supplier', width: 32 },
     { header: 'Documento', key: 'documentNumber', width: 18 },
     { header: 'Pedido', key: 'orderNumber', width: 18 },
+    { header: 'Modalidade', key: 'billingType', width: 23 },
     { header: 'Emissão', key: 'issueDate', width: 15 },
     { header: 'Vencimento', key: 'dueDate', width: 15 },
     { header: 'Valor', key: 'amountCents', width: 17 },
     { header: 'Situação', key: 'status', width: 20 },
     { header: 'Data de pagamento', key: 'paidAt', width: 19 },
-  ]
+  ] as const
+  sheet.columns = columns.map(({ key, width }) => ({ key, width }))
 
   const header = sheet.getRow(headerRow)
+  columns.forEach((column, index) => { header.getCell(index + 1).value = column.header })
   header.height = 30
   header.eachCell((cell) => {
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }
@@ -131,7 +145,7 @@ export async function createExcelWorkbook(
     excelRow.getCell('status').font = { bold: true }
   }
 
-  sheet.autoFilter = { from: `A${headerRow}`, to: `H${headerRow}` }
+  sheet.autoFilter = { from: `A${headerRow}`, to: `I${headerRow}` }
   return workbook
 }
 
