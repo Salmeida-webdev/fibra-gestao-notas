@@ -18,6 +18,9 @@ enable_signup = false
 [functions.process-document]
 verify_jwt = true
 
+[functions.process-purchase-order-import]
+verify_jwt = true
+
 [functions.manage-work-access]
 verify_jwt = true
 

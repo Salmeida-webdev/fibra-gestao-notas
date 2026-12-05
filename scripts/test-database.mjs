@@ -68,6 +68,7 @@ try {
     '20261201160000_orders_work_access_and_reconciliation.sql',
     '20261201195000_require_org_membership_for_work_access.sql',
     '20261201200000_require_approval_before_payment.sql',
+    '20261205130000_bulk_purchase_order_imports.sql',
   ]) {
     const migration = await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8')
     await database.exec(migration)
@@ -127,6 +128,14 @@ try {
     'Storage RLS must reject another organization path',
   )
   await database.exec(`insert into storage.objects (bucket_id, name) values ('financial-documents', '${organizationA}/documento.pdf')`)
+  await database.exec(`insert into public.purchase_order_imports (
+    organization_id, work_unit_id, created_by, original_name, storage_path, sha256, size_bytes, billing_type
+  ) values (
+    '${organizationA}', '${workUnitA}', '${userA}', 'pedido-sintetico.pdf',
+    '${organizationA}/${workUnitA}/order-imports/sintetico/pedido-sintetico.pdf', repeat('e', 64), 100, 'direct'
+  )`)
+  const stagedImport = await database.query(`select status,billing_type from public.purchase_order_imports where organization_id='${organizationA}'`)
+  assert(stagedImport.rows.length === 1 && stagedImport.rows[0].status === 'uploaded' && stagedImport.rows[0].billing_type === 'direct', 'Order PDF imports must persist their chosen work context and billing mode')
 
   const confirmation = await database.query(`
     select public.confirm_order_document_candidate(
@@ -176,6 +185,9 @@ try {
   assert(scopedDocuments.rows.length === 1 && scopedDocuments.rows[0].id === documentA, 'Work-unit viewer must see only documents explicitly assigned to their work')
   await expectRejected(() => database.exec(`insert into public.purchase_orders (organization_id,work_unit_id,order_number,supplier_name,billing_type,created_by)
     values ('${organizationA}','${workUnitA}','PED-NEGADO','Fornecedor','fibra','${userC}')`), 'View-only users must not create purchase orders')
+  await expectRejected(() => database.exec(`insert into public.purchase_order_imports (
+    organization_id,work_unit_id,created_by,original_name,storage_path,sha256,size_bytes,billing_type
+  ) values ('${organizationA}','${workUnitA}','${userC}','pedido.pdf','${organizationA}/${workUnitA}/order-imports/viewer/pedido.pdf',repeat('f',64),100,'fibra')`), 'View-only users must not stage purchase order PDFs')
   await database.exec(`set request.jwt.claim.sub = '${userA}';`)
   await database.exec(`delete from public.organization_members where organization_id='${organizationA}' and user_id='${userC}';
     set request.jwt.claim.sub = '${userC}';`)
