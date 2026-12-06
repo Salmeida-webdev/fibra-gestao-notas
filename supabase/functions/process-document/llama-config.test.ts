@@ -7,7 +7,7 @@ describe('Llama extraction configuration', () => {
       extraction_target: 'per_doc',
       tier: 'cost_effective',
       parse_tier: 'fast',
-      version: '2.5',
+      version: '2.6',
     })
   })
 
@@ -21,5 +21,12 @@ describe('Llama extraction configuration', () => {
   it('instructs extraction to keep support amounts out of payable totals and links evidence-based', () => {
     expect(LLAMA_EXTRACT_CONFIGURATION.system_prompt).toMatch(/não confunda valores de itens, medições ou relatórios/i)
     expect(LLAMA_EXTRACT_CONFIGURATION.system_prompt).toContain('explícita, legível e única')
+  })
+
+  it('prioritizes the Fibra purchase order reference and rejects ambiguous customer or manufacturer PO numbers', () => {
+    expect(LLAMA_EXTRACT_CONFIGURATION.data_schema.properties.pages.items.properties.order_number.description)
+      .toMatch(/Pedido de Compra, PC Nº/i)
+    expect(LLAMA_EXTRACT_CONFIGURATION.system_prompt).toMatch(/P\.O\. do fabricante/i)
+    expect(LLAMA_EXTRACT_CONFIGURATION.system_prompt).toMatch(/retorne null/i)
   })
 })

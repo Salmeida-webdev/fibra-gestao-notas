@@ -14,6 +14,7 @@ import { calculateDashboardMetrics } from './domain/dashboard'
 import { buildExportRows, downloadExcel } from './domain/excel-export'
 import { editableFieldsFor, isReviewConfirmable, obligationFromReview, parseEditableAmount, reviewDraftFromXml } from './domain/review-drafts'
 import { extractPdfTextPages, summarizePdfTextPages, type PdfTextLayerSummary } from './domain/pdf-text-reader'
+import { extractInvoiceOrderReference } from './domain/purchase-order-reference'
 import { parseFiscalXml } from './domain/xml-reader'
 import { mapConcurrent } from './domain/async-pool'
 import { parseMoneyCents } from './domain/money'
@@ -903,6 +904,13 @@ function ImportPage({ onToast, onParsedDrafts, demoMode, onOpenOrders, onOpenSet
               purchaseOrderId: fileOrder?.id,
               onProgress: (stage) => updateFileStatus(entry.file, stage),
             })
+          }
+          if (entry.file.name.toLocaleLowerCase('pt-BR').endsWith('.pdf') && parsed.length === 1 && !parsed[0].orderNumber) {
+            try {
+              const pages = await extractPdfTextPages(entry.file)
+              const detectedOrder = extractInvoiceOrderReference(pages.map((page) => page.text).join('\n'))
+              if (detectedOrder) parsed = [{ ...parsed[0], orderNumber: detectedOrder }]
+            } catch { /* A leitura principal já foi concluída; deixe o campo para conferência humana. */ }
           }
           if (parsed.some((draft) => draft.source === 'manual')) {
             manualReviewFiles.add(entry.file)

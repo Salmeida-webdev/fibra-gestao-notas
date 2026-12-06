@@ -68,7 +68,8 @@ try {
     '20261201160000_orders_work_access_and_reconciliation.sql',
     '20261201195000_require_org_membership_for_work_access.sql',
     '20261201200000_require_approval_before_payment.sql',
-    '20261205130000_bulk_purchase_order_imports.sql',
+    '20261202183021_order_pdf_sources.sql',
+    '20261205160715_bulk_purchase_order_imports.sql',
   ]) {
     const migration = await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8')
     await database.exec(migration)

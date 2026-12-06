@@ -35,6 +35,26 @@ describe('groupDocumentPages', () => {
     expect(result.groups[0].supportPages).toEqual(['support-a'])
   })
 
+  it('keeps continuation pages with the only financial title in the PDF', () => {
+    const result = groupDocumentPages([
+      page('title-a', 'financial_title', { documentNumber: reference('document_number', 'NF-001') }),
+      page('continuation-a', 'continuation', { pageNumber: 2 }),
+      page('continuation-b', 'continuation', { pageNumber: 3 }),
+    ])
+    expect(result.groups[0].continuationPages).toEqual(['continuation-a', 'continuation-b'])
+    expect(result.relations.filter((relation) => relation.reason === 'single_invoice_continuation')).toHaveLength(2)
+  })
+
+  it('keeps continuation unresolved when the PDF contains multiple financial titles', () => {
+    const result = groupDocumentPages([
+      page('title-a', 'financial_title', { documentNumber: reference('document_number', 'NF-001') }),
+      page('title-b', 'financial_title', { documentNumber: reference('document_number', 'NF-002') }),
+      page('continuation-a', 'continuation', { pageNumber: 3 }),
+    ])
+    expect(result.groups.every((group) => group.continuationPages.length === 0)).toBe(true)
+    expect(result.relations.find((relation) => relation.pageId === 'continuation-a')?.status).toBe('unresolved')
+  })
+
   it('leaves repeated references unresolved instead of choosing a title', () => {
     const result = groupDocumentPages([
       page('title-a', 'financial_title', { documentNumber: reference('document_number', 'NF-001') }),

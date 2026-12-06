@@ -17,16 +17,45 @@ function capture(text: string, pattern: RegExp): string {
   return clean(text.match(pattern)?.[1])
 }
 
+function captureSupplierName(text: string): string {
+  const lines = text.split(/\r?\n/).map(clean)
+  const labelledValue = capture(text, /\bRaz[aã]o\s+Social\s*:\s*(.+?)\s+(?:Nome\s+Fantasia|Insc\.?\s*Estadual)\b/i)
+  // PDF.js often flattens the text layer into a single logical line; use the
+  // next printed field label as the boundary instead of taking the rest of it.
+  if (lines.length === 1) return labelledValue
+  const labelIndex = lines.findIndex((line) => /\bRaz[aã]o\s+Social\s*:/i.test(line))
+  if (labelIndex >= 0) {
+    const line = lines[labelIndex]
+    if (/\bNome\s+Fantasia\s*:/i.test(line)) {
+      const bounded = capture(line, /\bRaz[aã]o\s+Social\s*:\s*(.+?)\s+(?:Nome\s+Fantasia|Insc\.?\s*Estadual)\b/i)
+      if (bounded) return bounded
+    }
+    const current = clean(line.slice(line.search(/\bRaz[aã]o\s+Social\s*:/i)).replace(/^\bRaz[aã]o\s+Social\s*:/i, ''))
+    const previous = lines[labelIndex - 1] ?? ''
+    // Some of Fibra's order forms wrap the supplier name across two rows:
+    // the first part is printed above the "Razão Social" label and the last
+    // part is printed beside it (e.g. AÇO-FER's "... PRODUTOS / SIDERURGICOS LTDA").
+    if (current && previous && previous.length <= 100 && !/:|\b(?:CNPJ|DATA|PC\s*N[º°o.]?)\b/i.test(previous)
+        && /^[\p{L}\p{M}\d&.,'’()\-/\s]+$/u.test(previous)
+        && /[\p{L}]{3}/u.test(previous)) {
+      return clean(`${previous} ${current}`)
+    }
+    if (current) return current
+  }
+  return labelledValue
+}
+
 export function parsePurchaseOrderText(text: string, source: ParsedPurchaseOrderPdf['source'] = 'pdf_text'): ParsedPurchaseOrderPdf {
   const flat = text.replace(/[\u00a0\t]+/g, ' ').replace(/\s+/g, ' ')
   const orderNumber = capture(flat, /\bPC\s*(?:N[º°o.]?\s*)?([A-Z0-9][A-Z0-9./-]{1,39})\b/i)
-  const supplierName = capture(flat, /\bRaz[aã]o\s+Social\s*:\s*(.+?)\s+(?:Nome\s+Fantasia|Insc\.?\s*Estadual)\b/i)
+  const supplierName = captureSupplierName(text)
   const billingRecipient = capture(flat, /\bFaturamento\s*:\s*(.+?)\s+(?:CNPJ|CPF)\s*:/i)
   const billingNormalized = billingRecipient.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleUpperCase('pt-BR')
   const billingType = billingNormalized.includes('FIBRA ENGENHARIA') || billingNormalized.includes('08.588.859/0001-75')
     ? 'fibra'
     : billingRecipient ? 'direct' : null
   const rawAmount = capture(flat, /\bValor\s+Total(?:\s+Mensal)?\s*(?:=>|:)?\s*R?\$?\s*([\d.]+,\d{2})/i)
+    || capture(flat, /\bTOTAL\s+GERAL\s*R?\$?\s*([\d.]+,\d{2})/i)
   const amountCents = rawAmount ? parseOrderAmountCents(rawAmount) : null
   const description = capture(flat, /\b(?:Descri[cç][aã]o\s+do\s+pedido|Objeto\s+do\s+pedido|Objeto|Descri[cç][aã]o)\s*:\s*(.{3,240}?)(?=\s+(?:Valor\s+Total|Faturamento\s*:|Fornecedor\s*:|Prazo\s*:|Condi[cç][aã]o\s+de\s+pagamento\s*:)|$)/i)
   const warnings: string[] = []

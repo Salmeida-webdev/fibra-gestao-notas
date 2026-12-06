@@ -48,6 +48,7 @@ export interface PageCandidate {
 export type RelationStatus = 'linked' | 'unresolved' | 'not_applicable'
 export type RelationReason =
   | 'unique_explicit_reference'
+  | 'single_invoice_continuation'
   | 'no_matching_reference'
   | 'ambiguous_reference'
   | 'support_page'

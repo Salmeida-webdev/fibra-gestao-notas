@@ -549,18 +549,26 @@ export async function confirmReview(input: {
   if (typeof result.data !== 'string' || !result.data) throw new Error('REVIEW_CONFIRMATION_ID_MISSING')
   let linkedToOrder = Boolean(input.draft.purchaseOrderId)
   if (!linkedToOrder && input.fields.orderNumber.trim()) {
-    const matchResult = await db.from('purchase_orders')
-      .select('id,order_number,supplier_name,billing_type,work_unit_id')
-      .eq('organization_id', input.organizationId).in('status', ['open', 'partially_billed'])
-    if (!matchResult.error) {
-      const match = findUniquePurchaseOrderMatch(input.fields.orderNumber, input.fields.supplier, matchResult.data ?? [])
-      if (match) {
-        const attachment = await db.rpc('attach_confirmed_obligation_to_order', {
-          p_obligation_id: result.data, p_document_id: input.draft.documentId, p_purchase_order_id: match.id,
-        })
-        linkedToOrder = !attachment.error
+    try {
+      const matchResult = await withTimeout(db.from('purchase_orders')
+        .select('id,order_number,supplier_name,billing_type,work_unit_id')
+        .eq('organization_id', input.organizationId).in('status', ['open', 'partially_billed']), 'ORDER_MATCH_TIMEOUT')
+      if (!matchResult.error) {
+        const match = findUniquePurchaseOrderMatch(input.fields.orderNumber, input.fields.supplier, matchResult.data ?? [])
+        if (match) {
+          try {
+            const attachment = await withTimeout(db.rpc('attach_confirmed_obligation_to_order', {
+              p_obligation_id: result.data, p_document_id: input.draft.documentId, p_purchase_order_id: match.id,
+            }), 'ORDER_ATTACHMENT_TIMEOUT')
+            linkedToOrder = !attachment.error
+          } catch {
+            // The financial obligation was already confirmed atomically. A
+            // stalled order link must not keep the review screen spinning.
+            linkedToOrder = false
+          }
+        }
       }
-    }
+    } catch { linkedToOrder = false }
   }
   return { obligationId: result.data, linkedToOrder }
 }

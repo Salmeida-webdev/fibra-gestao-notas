@@ -151,6 +151,22 @@ export function groupDocumentPages(pages: PageCandidate[]): GroupingResult {
       continue
     }
 
+    // A continuation page can safely join a single financial title in the
+    // same uploaded file. If there are multiple titles, require an explicit
+    // reference so pages from different invoices are never mixed.
+    if (page.role === 'continuation' && match.reason === 'none' && groups.length === 1) {
+      const group = groups[0]
+      group.continuationPages.push(page.id)
+      relations.push({
+        pageId: page.id,
+        groupId: group.id,
+        status: 'linked',
+        reason: 'single_invoice_continuation',
+        evidenceKind: null,
+      })
+      continue
+    }
+
     if (page.role === 'payment_slip') unlinkedPaymentSlips.push(page.id)
     relations.push({
       pageId: page.id,

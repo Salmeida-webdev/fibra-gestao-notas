@@ -19,4 +19,21 @@ describe('purchase order PDF reader', () => {
   it('reads a labeled order description when the PDF exposes one', () => {
     expect(parsePurchaseOrderText('PC Nº 42-26 Descrição do pedido: Fornecimento de cabos Valor Total: R$ 1.250,00').description).toBe('Fornecimento de cabos')
   })
+
+  it('joins a supplier name wrapped across the Razão Social row and reads the final order total', () => {
+    const parsed = parsePurchaseOrderText([
+      'CNPJ: 03.240.029/0001-39 PC Nº 054-26 DATA: 11/03/2026',
+      'AÇO-FER COMERCIO DE PRODUTOS',
+      'Razão Social: SIDERURGICOS LTDA',
+      'AÇO-FER COMERCIO DE PRODUTOS',
+      'Nome Fantasia: SIDERURGICOS LTDA',
+      'Faturamento: FIBRA ENGENHARIA DE INSTALAÇÕES LTDA CNPJ: 08.588.859/0001-75',
+      'TOTAL GERAL 5.524,75 MATERIAL',
+    ].join('\n'))
+    expect(parsed).toMatchObject({
+      supplierName: 'AÇO-FER COMERCIO DE PRODUTOS SIDERURGICOS LTDA',
+      billingType: 'fibra',
+      amountCents: 552475,
+    })
+  })
 })
