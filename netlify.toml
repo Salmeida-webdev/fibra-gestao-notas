@@ -2,6 +2,11 @@
   command = "npm run build"
   publish = "dist"
 
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://nlgzjolzkxnlurxncruz.supabase.co wss://nlgzjolzkxnlurxncruz.supabase.co; frame-src 'self' blob: https://nlgzjolzkxnlurxncruz.supabase.co; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

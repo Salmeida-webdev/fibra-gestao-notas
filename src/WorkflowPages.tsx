@@ -3,6 +3,7 @@ import type ExcelJS from 'exceljs'
 import { ArrowRight, Check, CircleDollarSign, ClipboardCheck, FileSpreadsheet, FileText, Plus, RefreshCw, ShieldCheck, Trash2, Upload, Users, WalletCards } from 'lucide-react'
 import { parseMoneyCents } from './domain/money'
 import { readPurchaseOrderPdf } from './domain/order-pdf-reader'
+import { safeStorageFileName } from './domain/storage-key'
 import { supabase } from './lib/supabase'
 
 type Unit = { id: string; name: string; kind: 'work' | 'headquarters'; active: boolean }
@@ -47,7 +48,7 @@ export function OrdersPage({ organizationId, userId, canWrite, onToast }: Props)
     const importId = existing.data?.id ?? crypto.randomUUID()
     const targetWorkUnitId = existing.data?.work_unit_id ?? workUnitId
     const targetBillingType = (existing.data?.billing_type as 'fibra'|'direct' | undefined) ?? billingType
-    const safeName = file.name.replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(-180) || 'pedido.pdf'
+    const safeName = safeStorageFileName(file.name, 'pedido.pdf')
     const storagePath = existing.data?.storage_path ?? `${organizationId}/${targetWorkUnitId}/order-imports/${importId}/${safeName}`
     let alreadyRunning = existing.data?.status === 'processing' && Boolean(existing.data.provider_operation_id)
     let cachedOrders: Array<{ order_number?: string | null; supplier_name?: string | null; description?: string | null; total_amount?: string | null; billing_type?: 'fibra' | 'direct' | null; page_number?: number | null }> = []
